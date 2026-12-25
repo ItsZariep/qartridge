@@ -519,14 +519,29 @@ void MainWindow::fetchArt(const QVariantMap &g, bool overwrite)
 
 bool MainWindow::imported(const QVariantMap &g) const
 {
+	const QStringList idKeys{"steamid", "gogid", "epicid"};
+	const QString title = g["title"].toString();
+	const QString platform = g["platform"].toString();
+	const QString target = g["target"].toString();
+
 	for (const auto &v : games())
 	{
 		const auto o = v.toMap();
-		if (!g["steamid"].toString().isEmpty())
+		bool hasId = false;
+		for (const QString &key : idKeys)
 		{
-			if (o["steamid"] == g["steamid"]) return true;
+			const QString id = g[key].toString();
+			if (id.isEmpty()) continue;
+			hasId = true;
+			if (o[key].toString() == id) return true;
 		}
-		else if (o["platform"] == g["platform"] && o["target"] == g["target"])
+		if (hasId) continue;
+
+		if (!target.isEmpty())
+		{
+			if (o["platform"] == platform && o["target"] == target) return true;
+		}
+		else if (o["platform"] == platform && o["title"] == title)
 		{
 			return true;
 		}
