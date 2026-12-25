@@ -1,6 +1,6 @@
 #include "plugin_registry.h"
 
-static QStringList wines()
+QStringList wines() // other plugins can use it
 {
 	QStringList out{""};
 	for (auto n : {"wine", "wine64"})
