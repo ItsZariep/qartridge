@@ -24,7 +24,7 @@ standalone executables.
 <details>
 
 ```sh
-git clone https://github/itszariep/qartridge
+git clone https://github.com/ItsZariep/qartridge
 cd qartridge
 ```
 

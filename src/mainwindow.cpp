@@ -1,16 +1,10 @@
 #include "mainwindow.h"
-#include "gog.h"
 
 #include <QPainter>
 #include <QPen>
 
 static const QList<Field> common{{"env", "Environment (KEY=VALUE)", true}, {"pre", "Pre-run command"},
 	{"post", "Post-run command"}, {"override", "Command override (%command%)"}};
-
-QString dataDir()
-{
-	return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
-}
 
 static QIcon namedIcon(const QString &s)
 {
@@ -146,6 +140,20 @@ static QWidget *artPage(const QString &id, QMap<QString, QByteArray> &pending)
 
 bool MainWindow::eventFilter(QObject *o, QEvent *e)
 {
+	// Ctrl+Tab navigation
+	if (e->type() == QEvent::KeyPress && o->isWindowType() && isActiveWindow() && !QApplication::activePopupWidget())
+	{
+		auto *k = static_cast<QKeyEvent *>(e);
+		const bool tab = k->key() == Qt::Key_Tab || k->key() == Qt::Key_Backtab;
+
+		if (const int count = platforms->count(); tab && count && (k->modifiers() & Qt::ControlModifier))
+		{
+			const bool back = k->key() == Qt::Key_Backtab || (k->modifiers() & Qt::ShiftModifier);
+			platforms->setCurrentRow((platforms->currentRow() + (back ? count - 1 : 1)) % count);
+			return true;
+		}
+	}
+
 	if (!showMenu)
 	{
 		const int key = e->type() == QEvent::KeyPress && o->isWindowType() ? static_cast<QKeyEvent *>(e)->key() : 0;
@@ -201,7 +209,11 @@ void MainWindow::fillPlatforms()
 	for (auto &n : names)
 	{
 		QIcon icon = namedIcon(db["platforms"].toMap()[n].toMap()["icon"].toString());
-		if (icon.isNull()) icon = style()->standardIcon(QStyle::SP_DirIcon);
+		if (icon.isNull())
+		{
+			icon = QIcon::fromTheme(n.isEmpty() ? "folder-games" : "applications-games",
+				style()->standardIcon(QStyle::SP_DirIcon));
+		}
 		auto *i = new QListWidgetItem(icon, n.isEmpty() ? "All games" : n, platforms);
 		i->setData(Qt::UserRole, n); i->setToolTip(i->text());
 		if (n == sel) platforms->setCurrentItem(i);
@@ -244,9 +256,8 @@ void MainWindow::fill()
 	{
 		auto g = all[n].toMap();
 		if (!p.isEmpty() && g["platform"] != p) continue;
-		QPixmap pm(dataDir() + "/art/" + g["id"].toString() + "_" + (mode == "list" ? "icons" : mode));
-		auto *t = new QStandardItem(pm.isNull() ? gameIcon(style()) : QIcon(pm),
-			g["title"].toString());
+		auto *t = new QStandardItem(itemIcon(g), g["title"].toString());
+		if (needsInstall(g)) t->setToolTip("Not installed");
 
 		t->setData(n); t->setData(g["id"], Qt::UserRole + 2);
 		model.appendRow({t, new QStandardItem(g["platform"].toString()), new QStandardItem(g["runner"].toString())});
@@ -261,20 +272,191 @@ void MainWindow::fill()
 	grid->viewport()->update(); list->viewport()->update();
 }
 
-void MainWindow::launch()
+const PluginInfo *MainWindow::launcher(const QVariantMap &g) const
 {
-	const int n = current(); if (n < 0) return;
-	const auto g = games()[n].toMap();
-	QVariantMap o = g; QStringList env;
-	const auto plat = db["platforms"].toMap()[g["platform"].toString()].toMap()["defaults"].toMap();
+	const PluginInfo *source = sourcePlugin(g);
+	const PluginInfo *runner = findPlugin(g["runner"].toString());
 
+	// a store entry uses its store unless another runner was chosen for a local target
+	const bool useSource = source && (!runner || runner->required || runner == source
+		|| g["target"].toString().isEmpty());
+	return useSource ? source : runner;
+}
+
+bool MainWindow::needsInstall(const QVariantMap &g) const
+{
+	const PluginInfo *p = launcher(g);
+	return p && p->install && p->installedPath && pluginEnabled(*p) && p->installedPath(g).isEmpty();
+}
+
+QVariantMap MainWindow::withDefaults(const QVariantMap &g) const
+{
+	QVariantMap o = g;
+	const auto plat = db["platforms"].toMap()[g["platform"].toString()].toMap()["defaults"].toMap();
 	for (const auto &layer : {db["global"].toMap(), plat, g})
 	{
-		env << layer["env"].toString().split('\n', Qt::SkipEmptyParts);
 		for (auto i = layer.begin(); i != layer.end(); ++i)
 		{
 			if (!i.value().toString().isEmpty()) o[i.key()] = i.value();
 		}
+	}
+	return o;
+}
+
+QIcon MainWindow::itemIcon(const QVariantMap &g) const
+{
+	const QString id = g["id"].toString();
+	const QPixmap pm(dataDir() + "/art/" + id + "_" + (mode == "list" ? "icons" : mode));
+	const QIcon icon = pm.isNull() ? gameIcon(style()) : QIcon(pm);
+	if (downloads->contains(id)) return progressIcon(downloads->percent(id), icon);
+	return needsInstall(g) ? fadedIcon(icon) : icon;
+}
+
+void MainWindow::refreshItem(const QString &id)
+{
+	for (int r = 0; r < model.rowCount(); ++r)
+	{
+		auto *item = model.item(r);
+		if (item->data(Qt::UserRole + 2).toString() != id) continue;
+		const auto g = games()[item->data().toInt()].toMap();
+		item->setIcon(itemIcon(g));
+		item->setData(QVariant(), Qt::UserRole + 3); // drop any icon saved by the artwork loader
+		item->setToolTip(downloads->contains(id) ? "Downloading" : needsInstall(g) ? "Not installed" : "");
+	}
+}
+
+void MainWindow::install(const QVariantMap &g)
+{
+	const PluginInfo *p = launcher(g);
+	const QVariantMap o = withDefaults(g);
+	downloads->add(g["id"].toString(), [p, o](QString *error) { return p->install(o, error); });
+}
+
+void MainWindow::recordDownload(const QString &id, const QString &title, const QString &status,
+	const QString &error)
+{
+	auto history = db["downloads"].toList();
+	history.removeIf([&](const QVariant &v) { return v.toMap()["id"] == id; }); // keep the latest attempt
+	history.prepend(QVariantMap{{"id", id}, {"title", title}, {"status", status}, {"error", error},
+		{"time", QDateTime::currentDateTime().toString(Qt::ISODate)}});
+	db["downloads"] = history.mid(0, 100);
+	store();
+}
+
+void MainWindow::updateDownloads()
+{
+	if (!downloadList) return;
+	const auto *old = downloadList->currentItem();
+	const QString selected = old ? old->data(0, Qt::UserRole).toString() : QString();
+	QSignalBlocker block(downloadList);
+	downloadList->clear();
+
+	auto row = [&](const QString &id, const QString &title, const QString &status, const QString &tip)
+	{
+		auto *i = new QTreeWidgetItem(downloadList, {title, status});
+		i->setData(0, Qt::UserRole, id);
+		i->setToolTip(0, title); i->setToolTip(1, tip);
+		if (id == selected) downloadList->setCurrentItem(i);
+	};
+
+	QHash<QString, QString> titles;
+	for (const auto &v : games()) titles[v.toMap()["id"].toString()] = v.toMap()["title"].toString();
+
+	for (const QString &id : downloads->ids())
+	{
+		const QString percent = QString::number(downloads->percent(id)) + "%";
+		row(id, titles.value(id), downloads->isPaused(id)
+			? (downloads->isRunning(id) ? "Paused at " + percent : QString("Paused"))
+			: downloads->isRunning(id) ? "Downloading " + percent : QString("Queued"), {});
+	}
+	for (const auto &v : db["downloads"].toList())
+	{
+		const auto h = v.toMap();
+		const QString id = h["id"].toString();
+		if (downloads->contains(id)) continue;
+		const QString time = QDateTime::fromString(h["time"].toString(), Qt::ISODate)
+			.toString("yyyy-MM-dd HH:mm");
+		row(id, h["title"].toString(), h["status"].toString(),
+			h["error"].toString().isEmpty() ? time : time + "\n" + h["error"].toString());
+	}
+	downloadButtons();
+}
+
+void MainWindow::showDownloads()
+{
+	if (!downloadDialog)
+	{
+		// not modal, so the library stays usable while it is open
+		downloadDialog = new QDialog(this);
+		downloadDialog->setWindowTitle("Download manager");
+		auto *l = new QVBoxLayout(downloadDialog);
+		downloadList = new QTreeWidget;
+		downloadList->setHeaderLabels({"Title", "Status"});
+		downloadList->setRootIsDecorated(false);
+		downloadList->header()->setStretchLastSection(false);
+		downloadList->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+		downloadList->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+
+		auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close);
+		auto *pause = buttons->addButton("Pause", QDialogButtonBox::ActionRole);
+		auto *cancel = buttons->addButton("Cancel", QDialogButtonBox::ActionRole);
+		auto *clean = buttons->addButton("Clean completed", QDialogButtonBox::ActionRole);
+		for (auto *b : buttons->buttons()) static_cast<QPushButton *>(b)->setAutoDefault(false);
+		l->addWidget(downloadList); l->addWidget(buttons);
+
+		auto selected = [this]
+		{
+			const auto *i = downloadList->currentItem();
+			return i ? i->data(0, Qt::UserRole).toString() : QString();
+		};
+		downloadButtons = [this, selected, pause, cancel, clean]
+		{
+			const QString id = selected();
+			pause->setText(downloads->isPaused(id) ? "Resume" : "Pause");
+			pause->setEnabled(downloads->canPause(id));
+			cancel->setEnabled(downloads->contains(id));
+			clean->setEnabled(!db["downloads"].toList().isEmpty());
+		};
+
+		connect(downloadList, &QTreeWidget::currentItemChanged, downloadDialog, [this] { downloadButtons(); });
+		connect(pause, &QPushButton::clicked, downloadDialog, [this, selected]
+		{
+			const QString id = selected();
+			downloads->setPaused(id, !downloads->isPaused(id));
+		});
+		connect(cancel, &QPushButton::clicked, downloadDialog, [this, selected] { downloads->cancel(selected()); });
+		connect(clean, &QPushButton::clicked, downloadDialog, [this]
+		{
+			db.remove("downloads"); store(); updateDownloads();
+		});
+		connect(buttons, &QDialogButtonBox::rejected, downloadDialog, &QDialog::close);
+		connect(downloadDialog, &QDialog::finished, this,
+			[this] { QSettings().setValue("dlg/downloads", downloadDialog->saveGeometry()); });
+
+		downloadDialog->resize(520, 360);
+		downloadDialog->restoreGeometry(QSettings().value("dlg/downloads").toByteArray());
+	}
+	updateDownloads();
+	downloadDialog->show(); downloadDialog->raise(); downloadDialog->activateWindow();
+}
+
+void MainWindow::launch()
+{
+	const int n = current(); if (n < 0) return;
+	const auto g = games()[n].toMap();
+	if (downloads->contains(g["id"].toString()))
+	{
+		statusBar()->showMessage(g["title"].toString() + " is still downloading", 5000);
+		return;
+	}
+	if (needsInstall(g)) return install(g);
+
+	const QVariantMap o = withDefaults(g);
+	QStringList env;
+	const auto plat = db["platforms"].toMap()[g["platform"].toString()].toMap()["defaults"].toMap();
+	for (const auto &layer : {db["global"].toMap(), plat, g})
+	{
+		env << layer["env"].toString().split('\n', Qt::SkipEmptyParts);
 	}
 
 	auto e = QProcessEnvironment::systemEnvironment();
@@ -287,41 +469,27 @@ void MainWindow::launch()
 		}
 	}
 
-	const bool gogEntry = !o["gogid"].toString().isEmpty();
-	if (gogEntry)
+	const PluginInfo *source = sourcePlugin(g);
+	const PluginInfo *plugin = launcher(g);
+	auto fail = [this](const QString &title, const QString &text) { QMessageBox::warning(this, title, text); };
+
+	if (!plugin || !plugin->build)
 	{
-		QString error;
-		if (!gogEnsureInstalled(o, this, &error))
-		{
-			QMessageBox::warning(this, "GOG", error);
-			return;
-		}
+		return fail("Launch failed", "No plugin can launch this entry.");
+	}
+	if (!pluginEnabled(*plugin))
+	{
+		return fail("Launch failed", plugin->name + " is disabled. Enable it under Preferences > Plugins.");
 	}
 
-	Command c;
-
-	if (gogEntry && o["target"].toString().isEmpty())
+	Command c = plugin->build(o, e);
+	if (c.program.isEmpty())
 	{
-		c = gogLaunch(o, e);
-		if (c.program.isEmpty())
-		{
-			QMessageBox::warning(this, "GOG", "Could not launch the GOG game. Check that gogdl is available.");
-			return;
-		}
-	}
-	else
-	{
-		for (auto &r : registry())
-		{
-			if (r.id == g["runner"].toString())
-			{
-				c = r.build(o, e);
-			}
-		}
+		return fail(plugin->name, c.error.isEmpty() ? "Nothing to run. Set an executable for this entry." : c.error);
 	}
 
-	if (auto ov = o["override"].toString(); !ov.isEmpty() && g["steamid"].toString().isEmpty()
-		&& g["gogid"].toString().isEmpty())
+	const bool managed = source && source->managed;
+	if (auto ov = o["override"].toString(); !ov.isEmpty() && !managed)
 	{
 		QStringList out;
 		for (auto &tok : QProcess::splitCommand(ov))
@@ -334,8 +502,7 @@ void MainWindow::launch()
 			c.args = out;
 		}
 	}
-	const QString dir = g["steamid"].toString().isEmpty() && g["gogid"].toString().isEmpty()
-		? QFileInfo(g["target"].toString()).absolutePath() : QString();
+	const QString dir = managed ? QString() : QFileInfo(g["target"].toString()).absolutePath();
 	const QString post = o["post"].toString();
 
 	step(o["pre"].toString(), c.env, [=]
@@ -381,12 +548,15 @@ void MainWindow::edit(int n)
 
 	for (auto &r : registry())
 	{
-		runner->addItem(r.name, r.id);
+		// keep a disabled runner listed for entries that already use it
+		const bool used = g["runner"] == r.id;
+		if (!r.runner || (!pluginEnabled(r) && !used)) continue;
+		runner->addItem(pluginEnabled(r) ? r.name : r.name + " (disabled)", r.id);
 		forms << new Form(r.fields, g); stack->addWidget(forms.last());
 	}
 
 	connect(runner, &QComboBox::currentIndexChanged, stack, &QStackedWidget::setCurrentIndex);
-	runner->setCurrentIndex(runner->findData(g["runner"])); stack->setCurrentIndex(runner->currentIndex());
+	runner->setCurrentIndex(qMax(0, runner->findData(g["runner"]))); stack->setCurrentIndex(runner->currentIndex());
 	auto *browse = new QPushButton("Browse...");
 
 	connect(browse, &QPushButton::clicked, &d, [&]
@@ -397,8 +567,8 @@ void MainWindow::edit(int n)
 	l->addRow("Title", title); l->addRow("Platform", plat); l->addRow("Runner", runner);
 	l->addRow("Executable / ROM", target); l->addRow("", browse);
 
-	const bool steam = !g["steamid"].toString().isEmpty() || !g["gogid"].toString().isEmpty();
-	auto *opts = new Form(steam ? common.mid(0, 3) : common, g);
+	const PluginInfo *source = sourcePlugin(g);
+	auto *opts = new Form(source && source->managed ? common.mid(0, 3) : common, g);
 	tabs->addTab(page, "Game"); tabs->addTab(stack, "Runner"); tabs->addTab(opts, "Launch");
 	QMap<QString, QByteArray> art;
 
@@ -444,7 +614,7 @@ void MainWindow::edit(int n)
 	if (n < 0) { g["id"] = id; fetchArt(g, false); }
 }
 
-void MainWindow::prefs(const QString &platform)
+void MainWindow::prefs(const QString &platform, const QString &plugin)
 {
 	auto plats = db["platforms"].toMap(); auto pm = plats[platform].toMap();
 	const bool global = platform.isEmpty();
@@ -460,14 +630,36 @@ void MainWindow::prefs(const QString &platform)
 	};
 
 	Form *general = global
-		? page("General", {{"sgdb", "SteamGridDB API key"}, {"protonmgr", "Proton manager command"},
-			{"panelicons", "Icon-only panel below (px)"}}, v)
+		? page("General", {{"sgdb", "SteamGridDB API key"}, {"panelicons", "Icon-only panel below (px)"}}, v)
 		: page("Appearance", {{"icon", "Icon (theme name or file)", false, themeIcons}}, pm);
 
 	page("Launch defaults", common, v);
-	for (auto &r : registry())
+
+	QListWidget *toggles = nullptr;
+	if (global)
 	{
-		page(r.name, r.fields, v);
+		toggles = new QListWidget;
+		for (auto &r : registry())
+		{
+			if (r.required) continue;
+			auto *i = new QListWidgetItem(r.name, toggles);
+			i->setData(Qt::UserRole, r.id);
+			i->setCheckState(pluginEnabled(r) ? Qt::Checked : Qt::Unchecked);
+		}
+		tabs->addTab(toggles, "Plugins");
+
+		for (auto &r : registry())
+		{
+			const QList<Field> fields = r.fields + r.settings;
+			if (!pluginEnabled(r) || (fields.isEmpty() && !r.auth.login)) continue;
+
+			auto *w = new QWidget; auto *l = new QVBoxLayout(w);
+			if (r.auth.login) l->addWidget(accountPanel(r.auth));
+			forms << new Form(fields, v); l->addWidget(forms.last());
+			l->addStretch();
+			const int index = tabs->addTab(w, r.name);
+			if (r.id == plugin) tabs->setCurrentIndex(index);
+		}
 	}
 
 	if (!run(d, tabs, "dlg/prefs")) return;
@@ -490,6 +682,12 @@ void MainWindow::prefs(const QString &platform)
 		db["global"] = out;
 		QSettings().setValue("panelIcons", out["panelicons"].toString());
 		if (sgdb) sgdb->setApiKey(out["sgdb"].toString());
+		for (int r = 0; r < toggles->count(); ++r)
+		{
+			auto *i = toggles->item(r);
+			setPluginEnabled(i->data(Qt::UserRole).toString(), i->checkState() == Qt::Checked);
+		}
+		buildPluginMenus();
 	}
 	else
 	{
@@ -511,15 +709,19 @@ void MainWindow::fetchArt(const QVariantMap &g, bool overwrite)
 		sgdb->fetch(g, overwrite);
 		return;
 	}
-	if (!g["gogid"].toString().isEmpty())
+	if (const PluginInfo *p = sourcePlugin(g); p && p->artUrls && pluginEnabled(*p))
 	{
-		sgdb->fetchUrls(g, gogArtUrls(g), overwrite);
+		sgdb->fetchUrls(g, p->artUrls(g), overwrite);
 	}
 }
 
 bool MainWindow::imported(const QVariantMap &g) const
 {
-	const QStringList idKeys{"steamid", "gogid", "epicid"};
+	QStringList idKeys;
+	for (const auto &p : std::as_const(registry()))
+	{
+		if (!p.idKey.isEmpty()) idKeys << p.idKey;
+	}
 	const QString title = g["title"].toString();
 	const QString platform = g["platform"].toString();
 	const QString target = g["target"].toString();
@@ -634,6 +836,69 @@ void MainWindow::pick(const QList<QVariantMap> &found)
 	}
 }
 
+PluginHost MainWindow::host()
+{
+	return {this,
+		[this] { return db["global"].toMap(); },
+		[this](const QString &id) { prefs("", id); }};
+}
+
+void MainWindow::importFrom(const PluginInfo &p)
+{
+	if (p.auth.login && !p.auth.signedIn() && !p.auth.login(this)) return;
+
+	QString error;
+	const auto found = p.importer(host(), &error);
+	if (!error.isEmpty())
+	{
+		QMessageBox::warning(this, p.name + " import", error);
+		return;
+	}
+	pick(found);
+}
+
+void MainWindow::buildPluginMenus()
+{
+	for (auto *a : std::as_const(pluginActions))
+	{
+		static_cast<QMenu *>(a->parent())->removeAction(a);
+		a->deleteLater(); // may be the action that is running now
+	}
+	pluginActions.clear();
+
+	auto insert = [this](MenuId id, const QString &text)
+	{
+		const auto [menu, before] = menus[id];
+		auto *a = new QAction(text, menu);
+		menu->insertAction(before, a);
+		pluginActions << a;
+		return a;
+	};
+	auto selected = [this] { return current() < 0 ? QVariantMap() : games()[current()].toMap(); };
+
+	for (const auto &p : std::as_const(registry()))
+	{
+		if (!pluginEnabled(p)) continue;
+		const PluginInfo *info = &p;
+
+		if (p.importer)
+		{
+			connect(insert(MenuId::Import, "From " + p.name), &QAction::triggered, this,
+				[this, info] { importFrom(*info); });
+		}
+		for (const MenuAction &m : p.actions)
+		{
+			QAction *a = insert(m.menu, m.text);
+			connect(a, &QAction::triggered, this, [this, run = m.run, selected] { run(host(), selected()); });
+			if (m.visible)
+			{
+				connect(menus[m.menu].first, &QMenu::aboutToShow, a,
+					[a, visible = m.visible, selected] { a->setVisible(visible(selected())); });
+			}
+		}
+	}
+}
+
 void MainWindow::showAbout()
 {
 	QString text = QString("<h2>Qartridge</h2><p>%1</p><p>%2</p>").arg(
@@ -658,6 +923,43 @@ MainWindow::MainWindow()
 	sgdb = new Sgdb(statusBar(), this);
 	sgdb->setModel(&model);
 	sgdb->setApiKey(db["global"].toMap()["sgdb"].toString());
+	connect(sgdb, &Sgdb::artworkUpdated, this, [this](const QString &id) { refreshItem(id); });
+
+	downloads = new Downloader(this);
+	auto title = [this](const QString &id)
+	{
+		for (const auto &v : games())
+		{
+			if (v.toMap()["id"] == id) return v.toMap();
+		}
+		return QVariantMap();
+	};
+	downloads->changed = [this, title](const QString &id)
+	{
+		refreshItem(id);
+		updateDownloads();
+		const QString name = title(id)["title"].toString();
+		if (downloads->isPaused(id)) statusBar()->showMessage("Paused: " + name, 5000);
+		else if (downloads->isRunning(id))
+		{
+			statusBar()->showMessage(QString("Downloading %1: %2%").arg(name).arg(downloads->percent(id)));
+		}
+	};
+	downloads->done = [this, title](const QString &id, const QString &error, bool cancelled)
+	{
+		const auto g = title(id);
+		const QString name = g["title"].toString();
+		refreshItem(id);
+		QString problem = error;
+
+		// fix: tool exit success without actually installing
+		if (problem.isEmpty() && !cancelled && needsInstall(g)) problem = "The game was not installed.";
+		statusBar()->showMessage(cancelled ? "Download cancelled: " + name
+			: problem.isEmpty() ? name + " installed" : "Download failed: " + name, 8000);
+		recordDownload(id, name, cancelled ? "Cancelled" : problem.isEmpty() ? "Completed" : "Failed", problem);
+		updateDownloads();
+		if (!problem.isEmpty()) QMessageBox::warning(this, name, problem);
+	};
 
 	for (QAbstractItemView *v : {static_cast<QAbstractItemView *>(grid), static_cast<QAbstractItemView *>(list)})
 	{
@@ -690,35 +992,39 @@ MainWindow::MainWindow()
 		if (box.exec() == QMessageBox::Yes) { g["id"] = add(g); changed(); fetchArt(g, false); }
 	});
 
-	imp->addAction("From Steam", this, [this] { pick(importSteam()); });
-	imp->addAction("From RetroArch", this, [this] { pick(importRetroArch()); });
-	imp->addAction("From GOG", this, [this]
-	{
-		if (!gogLoggedIn() && !gogLogin(this)) return;
-		QString error;
-		auto found = importGog(this, &error);
-		if (!error.isEmpty())
-		{
-			QMessageBox::warning(this, "GOG import", error);
-			return;
-		}
-		pick(found);
-	});
-	file->addAction("E&xit", QKeySequence::Quit, this, &QWidget::close);
+	auto *quit = file->addAction("E&xit", QKeySequence::Quit, this, &QWidget::close);
 
 	auto *ed = menuBar()->addMenu("&Edit");
-	ed->addAction("&Launch", this, [this] { launch(); });
+	auto *play = ed->addAction("&Launch", this, [this]
+	{
+		if (current() < 0) return;
+		const QString id = games()[current()].toMap()["id"].toString();
+		if (downloads->contains(id)) downloads->cancel(id);
+		else launch();
+	});
+	connect(ed, &QMenu::aboutToShow, this, [this, play]
+	{
+		const auto g = current() < 0 ? QVariantMap() : games()[current()].toMap();
+		play->setText(downloads->contains(g["id"].toString()) ? "&Cancel download"
+			: needsInstall(g) ? "&Install" : "&Launch");
+	});
 	ed->addAction("&Edit...", this, [this] { if (current() >= 0) edit(current()); });
 	ed->addAction("&Remove", QKeySequence::Delete, this, [this]
 	{
 		const int n = current(); if (n < 0) return;
 		const auto g = games()[n].toMap();
-		const QString gogid = g["gogid"].toString();
+		if (downloads->contains(g["id"].toString()))
+		{
+			statusBar()->showMessage("Cancel the download before removing this entry", 5000);
+			return;
+		}
+		const PluginInfo *source = sourcePlugin(g);
+		const bool removable = source && source->installedPath && source->uninstall && pluginEnabled(*source);
+		const QString path = removable ? source->installedPath(g) : QString();
 		bool deleteFiles = false;
 
-		if (!gogid.isEmpty() && !gogInstalledPath(gogid).isEmpty())
+		if (!path.isEmpty())
 		{
-			const QString path = gogInstalledPath(gogid);
 			QMessageBox box(QMessageBox::Question, "Remove",
 				"Remove selected entry and delete its downloaded files?\n\n" + path,
 				QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel, this);
@@ -735,7 +1041,7 @@ MainWindow::MainWindow()
 		if (deleteFiles)
 		{
 			QString error;
-			if (!gogUninstall(gogid, &error))
+			if (!source->uninstall(g, &error))
 			{
 				QMessageBox::warning(this, "Remove", error);
 				return;
@@ -759,7 +1065,7 @@ MainWindow::MainWindow()
 		if (out.open(QIODevice::WriteOnly)) out.write(QJsonDocument::fromVariant(games()[n]).toJson());
 	});
 	ed->addAction("Fetch &artwork", this, [this] { if (current() >= 0) fetchArt(games()[current()].toMap(), true); });
-	ed->addSeparator();
+	auto *editEnd = ed->addSeparator();
 	ed->addAction("&Preferences...", this, [this] { prefs(""); });
 
 	auto *view = menuBar()->addMenu("&View");
@@ -776,22 +1082,15 @@ MainWindow::MainWindow()
 	view->addAction("Zoom out", QKeySequence::ZoomOut, this, [this] { zoom->setValue(zoom->value() - 16); });
 	auto *tools = menuBar()->addMenu("&Tools");
 
-	tools->addAction("&GOG account...", this, [this] { gogAccountDialog(this); });
-	tools->addAction("Launch &Proton Manager", this, [this]
-	{
-		auto a = QProcess::splitCommand(db["global"].toMap()["protonmgr"].toString());
-		if (a.isEmpty()) return prefs("");
-		const auto program = a.takeFirst();
-		if (!QProcess::startDetached(program, a)) QMessageBox::warning(this, "Error", "Could not start " + program);
-	});
-
-	tools->addAction("&Open data folder", this, []
+	auto *dataFolder = tools->addAction("&Open data folder", this, []
 	{
 		QDir().mkpath(dataDir()); QDesktopServices::openUrl(QUrl::fromLocalFile(dataDir()));
 	});
 
+	tools->addAction("Download &manager...", this, [this] { showDownloads(); });
+
 	auto *help = menuBar()->addMenu("&Help");
-	help->addAction("&About", this, [this] { showAbout(); });
+	auto *about = help->addAction("&About", this, [this] { showAbout(); });
 	help->addAction("About &Qt", qApp, &QApplication::aboutQt);
 
 	for (QAbstractItemView *v : {static_cast<QAbstractItemView *>(grid), static_cast<QAbstractItemView *>(list)})
@@ -827,13 +1126,19 @@ MainWindow::MainWindow()
 			file->exec(empty->mapToGlobal(pt));
 		});
 
-	view->addSeparator();
+	auto *viewEnd = view->addSeparator();
 	showMenu = QSettings().value("menubar", true).toBool();
 	auto *toggle = view->addAction("Show &menubar");
 	toggle->setShortcut(QKeySequence("Ctrl+M"));
 	toggle->setCheckable(true); toggle->setChecked(showMenu);
 
 	connect(toggle, &QAction::toggled, this, [this](bool on) { showMenu = on; menuBar()->setVisible(on); });
+
+	menus = {
+		{MenuId::File, {file, quit}}, {MenuId::Import, {imp, nullptr}}, {MenuId::Edit, {ed, editEnd}},
+		{MenuId::View, {view, viewEnd}}, {MenuId::Tools, {tools, dataFolder}}, {MenuId::Help, {help, about}},
+	};
+	buildPluginMenus();
 
 	// keep shortcuts working while the menubar is hidden
 	for (auto *m : {file, ed, view, tools, help})
@@ -869,7 +1174,7 @@ MainWindow::MainWindow()
 	for (const auto &v : games())
 	{
 		auto g = v.toMap();
-		if (!g["gogid"].toString().isEmpty()
+		if (const PluginInfo *p = sourcePlugin(g); p && p->artUrls
 			&& !QFile::exists(dataDir() + "/art/" + g["id"].toString() + "_grid"))
 		{
 			fetchArt(g, false);
@@ -879,6 +1184,15 @@ MainWindow::MainWindow()
 
 void MainWindow::closeEvent(QCloseEvent *e)
 {
+	if (downloads->busy())
+	{
+		if (QMessageBox::question(this, "Quit", "Downloads are still running. Stop them and quit?") != QMessageBox::Yes)
+		{
+			e->ignore();
+			return;
+		}
+		downloads->stopAll();
+	}
 	QSettings s;
 	s.setValue("geometry", saveGeometry()); s.setValue("split", split->saveState());
 	s.setValue("header", list->header()->saveState());

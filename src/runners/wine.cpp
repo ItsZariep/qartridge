@@ -47,9 +47,26 @@ static Command wine(const QVariantMap &o, QProcessEnvironment env)
 #endif
 }
 
+static void protonManager(const PluginHost &host, const QVariantMap &)
+{
+	auto a = QProcess::splitCommand(host.settings()["protonmgr"].toString());
+	if (a.isEmpty()) return host.openSettings("wine");
+	const auto program = a.takeFirst();
+	if (!QProcess::startDetached(program, a)) QMessageBox::warning(host.window, "Error", "Could not start " + program);
+}
+
+static QList<Field> wineFields()
+{
 #ifdef Q_OS_WIN
-REGISTER_PLUGIN(wine, "wine", "Wine", {{"args", "Arguments"}}, wine)
+	return {{"args", "Arguments"}};
 #else
-REGISTER_PLUGIN(wine, "wine", "Wine",
-	{{"wine", "Wine / Proton", false, wines}, {"prefix", "Prefix"}, {"args", "Arguments"}}, wine)
+	return {{"wine", "Wine / Proton", false, wines}, {"prefix", "Prefix"}, {"args", "Arguments"}};
 #endif
+}
+
+REGISTER_PLUGIN(wine,
+	.id = "wine", .name = "Wine",
+	.fields = wineFields(),
+	.build = wine,
+	.settings = {{"protonmgr", "Proton manager command"}},
+	.actions = {{MenuId::Tools, "Launch &Proton Manager", protonManager}})

@@ -1,4 +1,4 @@
-#include "gog.h"
+#include "runners/plugin_registry.h"
 #include <QtNetwork>
 
 #include <memory>
@@ -28,16 +28,13 @@ struct Response
 
 QString accountFile()
 {
-	return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/gog.json";
+	return dataPath("gog.json");
 }
 
 Account loadAccount()
 {
 	Account a;
-	QFile f(accountFile());
-	if (!f.open(QIODevice::ReadOnly)) return a;
-
-	auto o = QJsonDocument::fromJson(f.readAll()).object();
+	const auto o = readJson(accountFile());
 	a.accessToken = o["access_token"].toString();
 	a.refreshToken = o["refresh_token"].toString();
 	a.userId = o["user_id"].toString();
@@ -48,23 +45,13 @@ Account loadAccount()
 
 void saveAccount(const Account &a)
 {
-	const QString path = accountFile();
-	QDir().mkpath(QFileInfo(path).absolutePath());
-	QJsonObject o{
+	writeJson(accountFile(), {
 		{"access_token", a.accessToken},
 		{"refresh_token", a.refreshToken},
 		{"user_id", a.userId},
 		{"username", a.username},
 		{"expires_at", double(a.expiresAt)},
-	};
-	QSaveFile f(path);
-	if (f.open(QIODevice::WriteOnly) && f.write(QJsonDocument(o).toJson()) >= 0)
-	{
-		f.commit();
-	}
-#ifdef Q_OS_UNIX
-	QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-#endif
+	}, true);
 }
 
 QNetworkRequest apiRequest(const QString &url, const QString &token)
@@ -260,11 +247,6 @@ QStringList gamesdbPlatforms(const QByteArray &body)
 	return out;
 }
 
-QString dataPath(const QString &name)
-{
-	return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/" + name;
-}
-
 QString gogdlAuthFile()
 {
 	return dataPath("gog_auth.json");
@@ -275,23 +257,18 @@ QString installedFile()
 	return dataPath("gog_installed.json");
 }
 
-QString findGogdl()
+QString findGogdl(const QString &custom)
 {
-	if (auto p = QStandardPaths::findExecutable("gogdl"); !p.isEmpty()) return p;
+	if (!custom.isEmpty()) return custom;
 
-	const QStringList candidates{
+	return findProgram("gogdl", {
 		"/opt/Heroic/resources/app.asar.unpacked/build/bin/x64/linux/gogdl",
 		"/opt/heroic/resources/app.asar.unpacked/build/bin/x64/linux/gogdl",
 		"/usr/lib/heroic/resources/app.asar.unpacked/build/bin/x64/linux/gogdl",
 		"/usr/share/heroic/resources/app.asar.unpacked/build/bin/x64/linux/gogdl",
 		"/var/lib/flatpak/app/com.heroicgameslauncher.hgl/current/active/files/resources/app.asar.unpacked/build/bin/x64/linux/gogdl",
 		QDir::homePath() + "/.local/share/flatpak/app/com.heroicgameslauncher.hgl/current/active/files/resources/app.asar.unpacked/build/bin/x64/linux/gogdl",
-	};
-	for (const auto &path : candidates)
-	{
-		if (QFileInfo(path).isExecutable()) return path;
-	}
-	return {};
+	});
 }
 
 QJsonObject heroicSettings()
@@ -372,25 +349,12 @@ bool writeGogdlAuth(Account &a)
 		{"loginTime", double(now)},
 		{"token_type", "Bearer"},
 	};
-	const QString path = gogdlAuthFile();
-	QDir().mkpath(QFileInfo(path).absolutePath());
-	QSaveFile f(path);
-	if (!f.open(QIODevice::WriteOnly) || f.write(QJsonDocument(QJsonObject{{clientId, creds}}).toJson()) < 0)
-	{
-		return false;
-	}
-	if (!f.commit()) return false;
-#ifdef Q_OS_UNIX
-	QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-#endif
-	return true;
+	return writeJson(gogdlAuthFile(), {{clientId, creds}}, true);
 }
 
 void syncGogdlAuth(Account &a)
 {
-	QFile f(gogdlAuthFile());
-	if (!f.open(QIODevice::ReadOnly)) return;
-	auto creds = QJsonDocument::fromJson(f.readAll()).object()[clientId].toObject();
+	auto creds = readJson(gogdlAuthFile())[clientId].toObject();
 	if (creds.isEmpty()) return;
 
 	const QString access = creds["access_token"].toString();
@@ -411,18 +375,12 @@ void syncGogdlAuth(Account &a)
 
 QJsonObject loadInstalled()
 {
-	QFile f(installedFile());
-	if (!f.open(QIODevice::ReadOnly)) return {};
-	return QJsonDocument::fromJson(f.readAll()).object();
+	return readJson(installedFile());
 }
 
 void saveInstalled(const QJsonObject &o)
 {
-	const QString path = installedFile();
-	QDir().mkpath(QFileInfo(path).absolutePath());
-	QSaveFile f(path);
-	if (f.open(QIODevice::WriteOnly)) f.write(QJsonDocument(o).toJson());
-	f.commit();
+	writeJson(installedFile(), o);
 }
 
 struct Installed
@@ -464,15 +422,8 @@ Installed heroicInstalled(const QString &id)
 
 QString gogdlInfo(const QString &gogdl, const QString &auth, const QString &id, const QString &platform)
 {
-	QProcess p;
-	p.start(gogdl, {"--auth-config-path", auth, "info", id, "--os", platform});
-	if (!p.waitForFinished(30000))
-	{
-		p.kill();
-		return {};
-	}
-	if (p.exitCode() != 0) return {};
-	return QString::fromUtf8(p.readAllStandardOutput());
+	const ProcResult r = runProcess(gogdl, {"--auth-config-path", auth, "info", id, "--os", platform}, 30000);
+	return r.ok ? QString::fromUtf8(r.out) : QString();
 }
 
 QString detectPlatform(const QVariantMap &g)
@@ -494,96 +445,6 @@ QString detectPlatform(const QVariantMap &g)
 	}
 	return platforms.contains("linux") ? "linux" : "windows";
 #endif
-}
-
-bool runDownload(const QString &gogdl, const QString &auth, const QString &id, const QString &platform,
-	const QString &root, const QString &support, const QString &title, QWidget *parent, QString *error)
-{
-	QProgressDialog progress(QObject::tr("Downloading %1...").arg(title), QObject::tr("Cancel"), 0, 100, parent);
-	progress.setWindowTitle(QObject::tr("GOG download"));
-	progress.setWindowModality(Qt::WindowModal);
-	progress.setMinimumDuration(0);
-	progress.setAutoClose(false);
-	progress.setAutoReset(false);
-
-	QProcess p;
-	p.setProcessChannelMode(QProcess::MergedChannels);
-	p.setProgram(gogdl);
-	p.setArguments({"--auth-config-path", auth, "download", id, "--platform", platform,
-		"--path", root, "--support", support, "--skip-dlcs"});
-
-	QEventLoop loop;
-	bool failedToStart = false;
-	QByteArray output;
-	const QRegularExpression re("(?i)progress:\\s*([0-9]+(?:\\.[0-9]+)?)");
-
-	QObject::connect(&p, &QProcess::readyRead, &loop, [&]
-	{
-		const QByteArray chunk = p.readAll();
-		output += chunk;
-		if (output.size() > 8192) output = output.right(8192);
-		for (const QString &line : QString::fromUtf8(chunk).split('\n'))
-		{
-			auto m = re.match(line);
-			if (!m.hasMatch()) continue;
-			const int value = qBound(0, int(m.captured(1).toDouble()), 100);
-			progress.setValue(value);
-			progress.setLabelText(QObject::tr("Downloading %1... (%2%)").arg(title).arg(value));
-		}
-	});
-	QObject::connect(&p, &QProcess::errorOccurred, &loop, [&](QProcess::ProcessError err)
-	{
-		if (err == QProcess::FailedToStart)
-		{
-			failedToStart = true;
-			loop.quit();
-		}
-	});
-	QObject::connect(&p, &QProcess::finished, &loop, [&](int code, QProcess::ExitStatus status)
-	{
-		progress.setValue(100);
-		progress.setLabelText(QObject::tr("Finishing %1...").arg(title));
-		loop.exit(status == QProcess::NormalExit && code == 0 ? 0 : 1);
-	});
-	QObject::connect(&progress, &QProgressDialog::canceled, &p, &QProcess::kill);
-
-	progress.show();
-	QCoreApplication::processEvents();
-	p.start();
-	if (!p.waitForStarted(10000))
-	{
-		progress.close();
-		QCoreApplication::processEvents();
-		if (error) *error = p.errorString().isEmpty() ? QObject::tr("Could not start gogdl.") : p.errorString();
-		return false;
-	}
-
-	const int result = loop.exec();
-	const bool canceled = progress.wasCanceled();
-	progress.close();
-	QCoreApplication::processEvents();
-	if (failedToStart)
-	{
-		if (error) *error = p.errorString();
-		return false;
-	}
-	if (canceled)
-	{
-		p.kill();
-		p.waitForFinished(2000);
-		if (error) *error = QObject::tr("Download cancelled.");
-		return false;
-	}
-	if (result != 0)
-	{
-		QString msg = QString::fromUtf8(output).trimmed();
-		if (msg.size() > 600) msg = msg.right(600);
-		if (error) *error = msg.isEmpty()
-			? QObject::tr("gogdl failed to download the game.")
-			: QObject::tr("gogdl failed to download the game:\n%1").arg(msg);
-		return false;
-	}
-	return true;
 }
 
 QList<Response> batchGet(const QList<QNetworkRequest> &requests, int concurrency,
@@ -784,8 +645,6 @@ QList<QVariantMap> fetchLibrary(Account &a, QWidget *parent, QString *error)
 	closeProgress();
 	return games;
 }
-} // namespace
-
 bool gogLoggedIn()
 {
 	const auto a = loadAccount();
@@ -864,45 +723,13 @@ bool gogLogin(QWidget *parent)
 	}
 }
 
-void gogAccountDialog(QWidget *parent)
+QString gogUser()
 {
 	const auto a = loadAccount();
-	const bool logged = gogLoggedIn();
-
-	QDialog d(parent);
-	d.setWindowTitle(QObject::tr("GOG account"));
-	auto *layout = new QVBoxLayout(&d);
-	auto *status = new QLabel(logged
-		? QObject::tr("Signed in as %1").arg(a.username.isEmpty() ? a.userId : a.username)
-		: QObject::tr("Not signed in."));
-	status->setWordWrap(true);
-	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close);
-	layout->addWidget(status);
-	layout->addWidget(buttons);
-
-	if (logged)
-	{
-		auto *signOut = buttons->addButton(QObject::tr("Sign out"), QDialogButtonBox::DestructiveRole);
-		QObject::connect(signOut, &QPushButton::clicked, &d, [&]
-		{
-			gogLogout();
-			d.accept();
-		});
-	}
-	else
-	{
-		auto *signIn = buttons->addButton(QObject::tr("Sign in..."), QDialogButtonBox::ActionRole);
-		QObject::connect(signIn, &QPushButton::clicked, &d, [&]
-		{
-			if (gogLogin(&d)) d.accept();
-		});
-	}
-
-	QObject::connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);
-	d.exec();
+	return a.username.isEmpty() ? a.userId : a.username;
 }
 
-QList<QVariantMap> importGog(QWidget *parent, QString *error)
+QList<QVariantMap> importGog(const PluginHost &host, QString *error)
 {
 	if (error) error->clear();
 
@@ -914,10 +741,10 @@ QList<QVariantMap> importGog(QWidget *parent, QString *error)
 	}
 	if (!ensureFresh(a))
 	{
-		if (error) *error = QObject::tr("Your GOG session expired. Sign in again from Tools > GOG account.");
+		if (error) *error = QObject::tr("Your GOG session expired. Sign out and in again under Preferences > GOG.");
 		return {};
 	}
-	return fetchLibrary(a, parent, error);
+	return fetchLibrary(a, host.window, error);
 }
 
 QMap<QString, QString> gogArtUrls(const QVariantMap &g)
@@ -943,49 +770,26 @@ QMap<QString, QString> gogArtUrls(const QVariantMap &g)
 	return out;
 }
 
-bool gogEnsureInstalled(const QVariantMap &g, QWidget *parent, QString *error)
+InstallJob gogInstall(const QVariantMap &g, QString *error)
 {
-	if (error) error->clear();
 	const QString id = g["gogid"].toString();
-	if (id.isEmpty())
-	{
-		if (error) *error = QObject::tr("This entry has no GOG id.");
-		return false;
-	}
-
-	Installed installed = installedInfo(id);
-	if (installed.path.isEmpty() || !QDir(installed.path).exists())
-	{
-		installed = heroicInstalled(id);
-		if (!installed.path.isEmpty() && QDir(installed.path).exists())
-		{
-			auto all = loadInstalled();
-			all[id] = QJsonObject{
-				{"path", installed.path},
-				{"platform", installed.platform},
-				{"folder", installed.folder},
-			};
-			saveInstalled(all);
-		}
-	}
-	if (!installed.path.isEmpty() && QDir(installed.path).exists()) return true;
-
-	const QString gogdl = findGogdl();
+	const QString gogdl = findGogdl(g["gogdl"].toString());
 	if (gogdl.isEmpty())
 	{
-		if (error) *error = QObject::tr("gogdl was not found. Install Heroic Games Launcher or gogdl to download GOG games.");
-		return false;
+		*error = QObject::tr("gogdl was not found. Install Heroic Games Launcher or gogdl to download GOG games.");
+		return {};
 	}
 
 	Account a = loadAccount();
 	if (!writeGogdlAuth(a))
 	{
-		if (error) *error = QObject::tr("Your GOG session expired. Sign in again from Tools > GOG account.");
-		return false;
+		*error = QObject::tr("Your GOG session expired. Sign out and in again under Preferences > GOG.");
+		return {};
 	}
 
 	const QString platform = detectPlatform(g);
-	const QString root = defaultInstallPath();
+	const QString custom = g["gogdir"].toString();
+	const QString root = custom.isEmpty() ? defaultInstallPath() : custom;
 	const QString support = dataPath("gog-support") + "/" + id;
 	QDir().mkpath(root);
 	QDir().mkpath(support);
@@ -997,45 +801,46 @@ bool gogEnsureInstalled(const QVariantMap &g, QWidget *parent, QString *error)
 		folder = QJsonDocument::fromJson(info.trimmed().toUtf8()).object()["folder_name"].toString();
 	}
 
-	const QString title = g["title"].toString().isEmpty() ? id : g["title"].toString();
-	if (!runDownload(gogdl, gogdlAuthFile(), id, platform, root, support, title, parent, error))
+	auto finish = [=](bool ok)
 	{
-		syncGogdlAuth(a);
-		return false;
-	}
-	syncGogdlAuth(a);
+		Account account = loadAccount();
+		syncGogdlAuth(account);
+		if (!ok) return;
 
-	if (folder.isEmpty())
-	{
+		QString name = folder;
 		const QDir dir(root);
-		for (const auto &name : dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot))
+		if (name.isEmpty())
 		{
-			if (QFile::exists(dir.filePath(name + "/goggame-" + id + ".info")))
+			for (const auto &d : dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot))
 			{
-				folder = name;
-				break;
+				if (QFile::exists(dir.filePath(d + "/goggame-" + id + ".info")))
+				{
+					name = d;
+					break;
+				}
 			}
 		}
-	}
-	if (folder.isEmpty()) folder = id;
+		if (name.isEmpty()) name = id;
 
-	auto all = loadInstalled();
-	all[id] = QJsonObject{
-		{"path", QDir(root).filePath(folder)},
-		{"platform", platform},
-		{"folder", folder},
+		auto all = loadInstalled();
+		all[id] = QJsonObject{{"path", dir.filePath(name)}, {"platform", platform}, {"folder", name}};
+		saveInstalled(all);
 	};
-	saveInstalled(all);
-	return true;
+
+	return {gogdl, {"--auth-config-path", gogdlAuthFile(), "download", id, "--platform", platform,
+		"--path", root, "--support", support, "--skip-dlcs"}, finish};
 }
 
-Command gogLaunch(const QVariantMap &o, const QProcessEnvironment &env)
+Command gogLaunch(const QVariantMap &o, QProcessEnvironment env)
 {
 	const QString id = o["gogid"].toString();
 	Installed installed = installedInfo(id);
 	if (installed.path.isEmpty() || !QDir(installed.path).exists()) installed = heroicInstalled(id);
-	const QString gogdl = findGogdl();
-	if (installed.path.isEmpty() || !QDir(installed.path).exists() || gogdl.isEmpty()) return {};
+	const QString gogdl = findGogdl(o["gogdl"].toString());
+	if (installed.path.isEmpty() || !QDir(installed.path).exists() || gogdl.isEmpty())
+	{
+		return {{}, {}, env, QObject::tr("Could not launch the GOG game. Check that gogdl is available.")};
+	}
 
 	QStringList args{"launch", installed.path, id, "--platform", installed.platform.isEmpty() ? "windows" : installed.platform};
 	QProcessEnvironment e = env;
@@ -1074,7 +879,7 @@ QString gogInstalledPath(const QString &id)
 {
 	Installed installed = installedInfo(id);
 	if (installed.path.isEmpty() || !QDir(installed.path).exists()) installed = heroicInstalled(id);
-	return installed.path;
+	return !installed.path.isEmpty() && QDir(installed.path).exists() ? installed.path : QString();
 }
 
 bool gogUninstall(const QString &id, QString *error)
@@ -1082,7 +887,8 @@ bool gogUninstall(const QString &id, QString *error)
 	if (error) error->clear();
 
 	auto all = loadInstalled();
-	const QString path = all[id].toObject()["path"].toString();
+	QString path = all[id].toObject()["path"].toString();
+	if (path.isEmpty()) path = heroicInstalled(id).path;
 	if (!path.isEmpty())
 	{
 		const QString home = QDir::homePath();
@@ -1114,3 +920,18 @@ bool gogUninstall(const QString &id, QString *error)
 	saveInstalled(all);
 	return true;
 }
+
+REGISTER_PLUGIN(gog,
+	.id = "gog", .name = "GOG",
+	.build = gogLaunch,
+	.settings = {{"gogdir", "Games folder (empty = automatic)"}, {"gogdl", "gogdl binary (empty = automatic)"}},
+	.runner = false,
+	.idKey = "gogid",
+	.managed = true,
+	.importer = importGog,
+	.auth = {.signedIn = gogLoggedIn, .user = gogUser, .login = gogLogin, .logout = gogLogout},
+	.install = gogInstall,
+	.artUrls = gogArtUrls,
+	.installedPath = [](const QVariantMap &g) { return gogInstalledPath(g["gogid"].toString()); },
+	.uninstall = [](const QVariantMap &g, QString *error) { return gogUninstall(g["gogid"].toString(), error); })
+} // namespace

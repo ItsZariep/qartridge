@@ -1,4 +1,5 @@
 #include "sgdb.h"
+#include "runners/common.h"
 
 #include <QApplication>
 #include <QDir>
@@ -7,19 +8,9 @@
 #include <QJsonObject>
 #include <QNetworkReply>
 #include <QNetworkRequest>
-#include <QPainter>
-#include <QPalette>
-#include <QPen>
 #include <QPixmap>
-#include <QStandardPaths>
 #include <QStatusBar>
-#include <QStyle>
 #include <QUrl>
-
-static QString dataDir()
-{
-	return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
-}
 
 static QMap<QString, int> artProgress;
 
@@ -31,29 +22,6 @@ static QJsonValue dataField(const QByteArray &b)
 Sgdb::Sgdb(QStatusBar *status, QObject *parent)
 	: QObject(parent), status(status)
 {
-}
-
-QIcon Sgdb::progressIcon(int percent, const QStyle *) const
-{
-	// Temporary placeholder shown while artwork is downloading
-	const QPalette pal = QApplication::palette();
-	QPixmap pm(64, 64);
-	pm.fill(Qt::transparent);
-	QPainter p(&pm);
-	p.setRenderHint(QPainter::Antialiasing);
-	const QRectF r(6, 6, 52, 52);
-	p.setPen(QPen(pal.color(QPalette::Disabled, QPalette::Text), 3));
-	p.drawEllipse(r);
-	if (percent > 0)
-	{
-		p.setPen(QPen(pal.color(QPalette::Highlight), 3));
-		p.drawArc(r, 90 * 16, -percent * 16 * 360 / 100);
-	}
-	p.setPen(pal.color(QPalette::Text));
-	QFont f = p.font(); f.setPixelSize(14); p.setFont(f);
-	p.drawText(pm.rect(), Qt::AlignCenter, QString::number(percent) + "%");
-	p.end();
-	return QIcon(pm);
 }
 
 void Sgdb::api(const QString &url, std::function<void(QByteArray)> done)
@@ -137,7 +105,7 @@ void Sgdb::downloadArt(const QString &gid, const QString &key, const QString &ur
 		r.setTransferTimeout(30000);
 		auto *reply = net.get(r);
 		artProgress[pid] = 0;
-		setIcon(progressIcon(0, QApplication::style()));
+		setIcon(progressIcon(0));
 		connect(reply, &QNetworkReply::downloadProgress, this, [=](qint64 done, qint64 total)
 		{
 			if (total <= 0) return;
@@ -145,7 +113,7 @@ void Sgdb::downloadArt(const QString &gid, const QString &key, const QString &ur
 			if (pct != artProgress[pid])
 			{
 				artProgress[pid] = pct;
-				setIcon(progressIcon(pct, QApplication::style()));
+				setIcon(progressIcon(pct));
 			}
 		});
 		connect(reply, &QNetworkReply::finished, this, [=]
@@ -155,7 +123,7 @@ void Sgdb::downloadArt(const QString &gid, const QString &key, const QString &ur
 			artProgress.remove(pid);
 			if (img.isEmpty())
 			{
-				restoreIcon(QFile::exists(path) ? path : QString());
+				restoreIcon(QString());
 				pump();
 				return;
 			}

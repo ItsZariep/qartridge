@@ -7,7 +7,6 @@
 #include <QStandardItemModel>
 
 class QStatusBar;
-class QStyle;
 
 class Sgdb : public QObject
 {
@@ -23,8 +22,6 @@ public:
 
 	void fetch(const QVariantMap &game, bool overwrite);
 	void fetchUrls(const QVariantMap &game, const QMap<QString, QString> &urls, bool overwrite);
-
-	QIcon progressIcon(int percent, const QStyle *style) const;
 
 	bool busy() const { return active > 0 || !queue.isEmpty(); }
 

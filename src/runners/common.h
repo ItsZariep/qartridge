@@ -1,0 +1,84 @@
+#pragma once
+
+#include <QtWidgets>
+#include <functional>
+
+#ifdef Q_OS_UNIX
+#include <signal.h>
+#include <unistd.h>
+#endif
+
+struct AuthHooks;
+
+struct ProcResult
+{
+	bool ok = false;
+	QByteArray out, err;
+};
+
+QString dataDir();
+QString dataPath(const QString &name);
+
+QByteArray slurp(const QString &path);
+QJsonObject readJson(const QString &path);
+bool writeJson(const QString &path, const QJsonObject &o, bool ownerOnly = false);
+
+QString findProgram(const QString &name, const QStringList &fallbacks = {});
+
+ProcResult runProcess(const QString &program, const QStringList &args, int timeoutMs = 60000);
+
+QIcon progressIcon(int percent, const QIcon &base = {});
+
+// Faded version of an icon, for non-installed entries
+QIcon fadedIcon(const QIcon &icon);
+
+// What a plugin wants run to install a game
+struct InstallJob
+{
+	QString program;
+	QStringList args;
+	std::function<void(bool ok)> finish = {}; // record the result
+};
+
+// Runs install jobs one at a time
+class Downloader : public QObject
+{
+public:
+	using Maker = std::function<InstallJob(QString *error)>;
+	std::function<void(const QString &id)> changed; // queued, started or new percentage
+	// error is empty on success and when cancelled
+	std::function<void(const QString &id, const QString &error, bool cancelled)> done;
+
+	using QObject::QObject;
+	~Downloader() override { stopAll(); }
+
+	void add(const QString &id, const Maker &make);
+	bool contains(const QString &id) const;
+	int percent(const QString &id) const { return id == current ? value : 0; }
+	bool busy() const { return !current.isEmpty() || !queue.isEmpty(); }
+	void cancel(const QString &id);
+	void stopAll();
+
+	QStringList ids() const; // running job first, then the queue
+	bool isRunning(const QString &id) const { return !id.isEmpty() && id == current; }
+	bool isPaused(const QString &id) const { return isRunning(id) ? paused : held.contains(id); }
+	bool canPause(const QString &id) const;
+	void setPaused(const QString &id, bool on);
+
+private:
+	void next();
+	void end(const QString &error);
+	void interrupt(QProcess *p);
+
+	QList<QPair<QString, Maker>> queue;
+	QString current;
+	QProcess *process = nullptr;
+	QByteArray output;
+	std::function<void(bool)> finish;
+	int value = 0;
+	bool cancelled = false;
+	bool paused = false; // the running job
+	QSet<QString> held; // paused jobs still in the queue
+};
+
+QWidget *accountPanel(const AuthHooks &auth);

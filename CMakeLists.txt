@@ -14,7 +14,6 @@ file(GLOB RUNNER_SOURCES CONFIGURE_DEPENDS
 add_executable(qartridge
 	src/main.cpp
 	src/mainwindow.cpp
-	src/gog.cpp
 	src/sgdb.cpp
 	${RUNNER_SOURCES}
 )

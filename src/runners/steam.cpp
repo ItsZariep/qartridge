@@ -1,7 +1,8 @@
 #include "plugin_registry.h"
 
-Command steam(const QString &id, const QProcessEnvironment &env) {
-	const QString url = "steam://rungameid/" + id;
+static Command steam(const QVariantMap &o, QProcessEnvironment env)
+{
+	const QString url = "steam://rungameid/" + o["steamid"].toString();
 #if defined(Q_OS_WIN)
 	return {"cmd", {"/c", "start", "", url}, env};
 #elif defined(Q_OS_MACOS)
@@ -11,7 +12,7 @@ Command steam(const QString &id, const QProcessEnvironment &env) {
 #endif
 }
 
-QList<QVariantMap> importSteam()
+static QList<QVariantMap> importSteam(const PluginHost &, QString *)
 {
 	const QString h = QDir::homePath();
 	QStringList roots{h + "/.steam/steam", h + "/.local/share/Steam",
@@ -47,3 +48,11 @@ QList<QVariantMap> importSteam()
 	}
 	return out;
 }
+
+REGISTER_PLUGIN(steam,
+	.id = "steam", .name = "Steam",
+	.build = steam,
+	.runner = false,
+	.idKey = "steamid",
+	.managed = true,
+	.importer = importSteam)

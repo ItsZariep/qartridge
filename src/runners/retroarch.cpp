@@ -23,7 +23,8 @@ static Command retro(const QVariantMap &o, QProcessEnvironment env)
 	return c;
 }
 
-QList<QVariantMap> importRetroArch() {
+static QList<QVariantMap> importRetroArch(const PluginHost &host, QString *)
+{
 	const QString h = QDir::homePath();
 	QStringList dirs{h + "/.config/retroarch/playlists",
 		h + "/.var/app/org.libretro.RetroArch/config/retroarch/playlists",
@@ -37,7 +38,7 @@ QList<QVariantMap> importRetroArch() {
 
 	if (!found)
 	{
-		dirs = {QFileDialog::getExistingDirectory(nullptr, "RetroArch playlists folder")};
+		dirs = {QFileDialog::getExistingDirectory(host.window, "RetroArch playlists folder")};
 	}
 
 	QList<QVariantMap> out;
@@ -64,5 +65,8 @@ QList<QVariantMap> importRetroArch() {
 	return out;
 }
 
-REGISTER_PLUGIN(retro, "retroarch", "RetroArch",
-				{{"retroarch", "RetroArch binary"}, {"core", "Libretro core"}}, retro)
+REGISTER_PLUGIN(retro,
+	.id = "retroarch", .name = "RetroArch",
+	.fields = {{"retroarch", "RetroArch binary"}, {"core", "Libretro core"}},
+	.build = retro,
+	.importer = importRetroArch)
