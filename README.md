@@ -1,0 +1,34 @@
+# Qartridge
+
+A simple but functional Qt-based game launcher
+
+tracks release repositories, detects updates, and downloads/installs tarballs or
+standalone executables.
+
+## Features:
+
+- Manage Native, Steam and Libretro games
+- Setup envvars and pre/post exec commands
+- Non-heavy UI, just native Qt
+- Import games from your library
+- SteamGriDB integration
+
+## Requirements:
+
+- [`Qt6`](https://github.com/qt/qtbase)
+- [`CMake`](https://cmake.org/) (build only)
+
+## Build
+
+<details>
+
+```sh
+git clone https://github/itszariep/qartridge
+cd qartridge
+```
+
+```sh
+cmake -B build
+cmake --build build
+```
+</details>

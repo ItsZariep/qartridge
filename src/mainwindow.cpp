@@ -1,0 +1,766 @@
+#include "mainwindow.h"
+
+#include <QPainter>
+#include <QPen>
+
+static const QList<Field> common{{"env", "Environment (KEY=VALUE)", true}, {"pre", "Pre-run command"},
+	{"post", "Post-run command"}, {"override", "Command override (%command%)"}};
+
+QString dataDir()
+{
+	return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+}
+
+static QIcon namedIcon(const QString &s)
+{
+	return QFile::exists(s) ? QIcon(s) : QIcon::fromTheme(s);
+}
+
+static QIcon gameIcon(const QStyle *style)
+{
+	for (QString n : {"applications-games", "input-gaming", "input-gamepad"})
+	{
+		if (QIcon::hasThemeIcon(n)) return QIcon::fromTheme(n);
+	}
+	return style ? style->standardIcon(QStyle::SP_FileIcon) : QIcon();
+}
+
+static QStringList themeIcons()
+{
+	QStringList out{""};
+	for (QString n : {"applications-games", "input-gaming", "input-gamepad", "applications-arcade", "steam",
+		"retroarch", "wine", "computer", "media-optical", "folder-games"})
+	{
+		if (QIcon::hasThemeIcon(n)) out << n;
+	}
+	return out;
+}
+
+// form = entry options | platform/app defaults
+struct Form : QWidget
+{
+	QMap<QString, std::function<QString()>> get;
+	Form(const QList<Field> &fields, const QVariantMap &v)
+	{
+		auto *l = new QFormLayout(this);
+		for (const Field &f : fields)
+		{
+			const QString s = v[f.key].toString();
+			if (f.multi)
+			{
+				auto *w = new QPlainTextEdit(s);
+				l->addRow(f.label, w); get[f.key] = [w] { return w->toPlainText(); };
+			}
+			else if (f.choices)
+			{
+				auto *w = new QComboBox; w->setEditable(true);
+				for (auto &c : f.choices()) w->addItem(namedIcon(c), c);
+				w->setCurrentText(s);
+				l->addRow(f.label, w); get[f.key] = [w] { return w->currentText(); };
+			}
+			else
+			{
+				auto *w = new QLineEdit(s);
+				l->addRow(f.label, w); get[f.key] = [w] { return w->text(); };
+			}
+		}
+	}
+
+	void save(QVariantMap &m) const
+	{
+		for (auto i = get.begin(); i != get.end(); ++i)
+		{
+			m[i.key()] = i.value()();
+		}
+	}
+};
+
+static bool run(QDialog &d, QTabWidget *tabs, const QString &key)
+{
+	auto *l = new QVBoxLayout(&d);
+	auto *b = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+
+	l->addWidget(tabs); l->addWidget(b);
+	QObject::connect(b, &QDialogButtonBox::accepted, &d, &QDialog::accept);
+	QObject::connect(b, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+
+	d.resize(520, 440); d.restoreGeometry(QSettings().value(key).toByteArray());
+	const bool ok = d.exec() == QDialog::Accepted;
+	QSettings().setValue(key, d.saveGeometry());
+	return ok;
+}
+
+static QWidget *artPage(const QString &id, QMap<QString, QByteArray> &pending)
+{
+	auto *page = new QWidget; auto *grid = new QGridLayout(page);
+	int row = 0;
+	for (auto &k : {QPair<QString, QString>{"grid", "Grid"}, {"hero", "Hero"}, {"icons", "Icon"}})
+	{
+		const QString key = k.first;
+		auto *preview = new QPushButton; preview->setAutoDefault(false);
+		preview->setFixedSize(220, 100); preview->setCursor(Qt::PointingHandCursor);
+		preview->setToolTip("Click to change");
+		auto *menu = new QMenu(preview); preview->setMenu(menu);
+		grid->addWidget(new QLabel(k.second), row, 0); grid->addWidget(preview, row++, 1);
+
+		auto image = [=, &pending]
+		{
+			QPixmap pm;
+			if (pending.contains(key)) pm.loadFromData(pending[key]);
+			else if (!id.isEmpty()) pm.load(dataDir() + "/art/" + id + "_" + key);
+			return pm;
+		};
+		auto refresh = [=]
+		{
+			const QPixmap pm = image();
+			preview->setIcon(QIcon(pm)); preview->setIconSize({180, 84});
+			preview->setText(pm.isNull() ? "No image" : "");
+		};
+		menu->addAction("From file...", page, [=, &pending]
+		{
+			QFile f(QFileDialog::getOpenFileName(page, "Image", {}, "Images (*.png *.jpg *.jpeg *.webp *.ico *.bmp)"));
+			if (!f.open(QIODevice::ReadOnly)) return;
+			const QByteArray data = f.readAll();
+			if (QPixmap pm; pm.loadFromData(data)) pending[key] = data;
+			else QMessageBox::warning(page, "Image", "That image could not be read.");
+			refresh();
+		});
+		menu->addAction("Paste", page, [=, &pending]
+		{
+			const QImage img = QApplication::clipboard()->image();
+			if (img.isNull()) return;
+			QByteArray data; QBuffer buf(&data); buf.open(QIODevice::WriteOnly);
+			if (img.save(&buf, "PNG")) pending[key] = data;
+			refresh();
+		});
+
+		auto *copy = menu->addAction("Copy", page, [=] { QApplication::clipboard()->setPixmap(image()); });
+		auto *remove = menu->addAction("Remove", page, [=, &pending] { pending[key] = QByteArray(); refresh(); });
+		QObject::connect(menu, &QMenu::aboutToShow, page, [=] {
+			const bool has = !image().isNull(); copy->setEnabled(has); remove->setEnabled(has); });
+		refresh();
+	}
+	return page;
+}
+
+bool MainWindow::eventFilter(QObject *o, QEvent *e)
+{
+	if (!showMenu)
+	{
+		const int key = e->type() == QEvent::KeyPress && o->isWindowType() ? static_cast<QKeyEvent *>(e)->key() : 0;
+
+		if (key == Qt::Key_Alt && isActiveWindow())
+		{
+			menuBar()->setVisible(!menuBar()->isVisible());
+		}
+		else if ((key == Qt::Key_Escape && !QApplication::activePopupWidget())
+			|| e->type() == QEvent::ApplicationDeactivate
+			|| (e->type() == QEvent::MouseButtonPress && o->isWidgetType()
+			&& !qobject_cast<QMenu *>(o) && !qobject_cast<QMenuBar *>(o)))
+		{
+			menuBar()->hide();
+		}
+	}
+	return QMainWindow::eventFilter(o, e);
+}
+
+int MainWindow::current() const
+{
+	auto i = list->selectionModel()->currentIndex();
+	return i.isValid() ? i.siblingAtColumn(0).data(Qt::UserRole + 1).toInt() : -1;
+}
+
+void MainWindow::store()
+{
+	QDir().mkpath(dataDir());
+	QSaveFile f(dataDir() + "/data.json");
+	if (f.open(QIODevice::WriteOnly)) { f.write(QJsonDocument::fromVariant(db).toJson()); f.commit(); }
+}
+
+QString MainWindow::add(QVariantMap g)
+{
+	auto all = games();
+	g["id"] = QUuid::createUuid().toString(QUuid::WithoutBraces);
+	all << g; db["games"] = all;
+	return g["id"].toString();
+}
+
+void MainWindow::fillPlatforms()
+{
+	const QString sel = platforms->currentItem() ? platforms->currentItem()->data(Qt::UserRole).toString() : "";
+	QSignalBlocker block(platforms);
+	platforms->clear();
+	QStringList names{""};
+
+	for (auto &v : games())
+	{
+		if (auto p = v.toMap()["platform"].toString(); !names.contains(p)) names << p;
+	}
+
+	for (auto &n : names)
+	{
+		QIcon icon = namedIcon(db["platforms"].toMap()[n].toMap()["icon"].toString());
+		if (icon.isNull()) icon = style()->standardIcon(QStyle::SP_DirIcon);
+		auto *i = new QListWidgetItem(icon, n.isEmpty() ? "All games" : n, platforms);
+		i->setData(Qt::UserRole, n); i->setToolTip(i->text());
+		if (n == sel) platforms->setCurrentItem(i);
+	}
+
+	if (!platforms->currentItem()) platforms->setCurrentRow(0);
+	compact(); fill();
+}
+
+void MainWindow::compact()
+{
+	const int iconWidth = QSettings().value("panelIcons", 16).toInt();
+	int panelWidth = split->sizes().value(0, 16);
+	const bool small = panelWidth < iconWidth;
+
+	const int minWidth = small ? 40 : iconWidth;
+	platforms->setMinimumWidth(minWidth);
+
+	if (small && panelWidth > 0 && panelWidth < iconWidth)
+	{
+		const int total = split->width();
+		split->setSizes({minWidth, total - minWidth});
+	}
+
+	for (int i = 0; i < platforms->count(); ++i)
+	{
+		platforms->item(i)->setText(small ? "" : platforms->item(i)->toolTip());
+	}
+}
+
+void MainWindow::fill()
+{
+	const QString p = platforms->currentItem() ? platforms->currentItem()->data(Qt::UserRole).toString() : "";
+	model.clear(); model.setHorizontalHeaderLabels({"Title", "Platform", "Runner"});
+	const auto all = games();
+
+	if (sgdb) sgdb->setMode(mode);
+
+	for (int n = 0; n < all.size(); ++n)
+	{
+		auto g = all[n].toMap();
+		if (!p.isEmpty() && g["platform"] != p) continue;
+		QPixmap pm(dataDir() + "/art/" + g["id"].toString() + "_" + (mode == "list" ? "icons" : mode));
+		auto *t = new QStandardItem(pm.isNull() ? gameIcon(style()) : QIcon(pm),
+			g["title"].toString());
+
+		t->setData(n); t->setData(g["id"], Qt::UserRole + 2);
+		model.appendRow({t, new QStandardItem(g["platform"].toString()), new QStandardItem(g["runner"].toString())});
+	}
+
+	const int z = zoom->value();
+	const QSize s = mode == "grid" ? QSize(z, z * 3 / 2) : mode == "hero" ? QSize(z * 3, z) : QSize(z / 2, z / 2);
+	grid->setIconSize(s); grid->setGridSize(s + QSize(20, 40));
+	list->setIconSize({z / 4, z / 4});
+	views->setCurrentWidget(!model.rowCount() ? empty : mode == "list" ? static_cast<QWidget *>(list) : grid);
+}
+
+void MainWindow::launch()
+{
+	const int n = current(); if (n < 0) return;
+	const auto g = games()[n].toMap();
+	QVariantMap o = g; QStringList env;
+	const auto plat = db["platforms"].toMap()[g["platform"].toString()].toMap()["defaults"].toMap();
+
+	for (const auto &layer : {db["global"].toMap(), plat, g})
+	{
+		env << layer["env"].toString().split('\n', Qt::SkipEmptyParts);
+		for (auto i = layer.begin(); i != layer.end(); ++i)
+		{
+			if (!i.value().toString().isEmpty()) o[i.key()] = i.value();
+		}
+	}
+
+	auto e = QProcessEnvironment::systemEnvironment();
+
+	for (auto &line : env)
+	{
+		if (int q = line.indexOf('='); q > 0)
+		{
+			e.insert(line.left(q).trimmed(), line.mid(q + 1));
+		}
+	}
+
+	Command c;
+
+	for (auto &r : registry())
+	{
+		if (r.id == g["runner"].toString())
+		{
+			c = r.build(o, e);
+		}
+	}
+
+	if (auto ov = o["override"].toString(); !ov.isEmpty() && g["steamid"].toString().isEmpty())
+	{
+		QStringList out;
+		for (auto &tok : QProcess::splitCommand(ov))
+		{
+			if (tok == "%command%") out << c.program << c.args; else out << tok;
+		}
+		if (!out.isEmpty())
+		{
+			c.program = out.takeFirst();
+			c.args = out;
+		}
+	}
+	const QString dir = g["steamid"].toString().isEmpty() ? QFileInfo(g["target"].toString()).absolutePath() : QString();
+	const QString post = o["post"].toString();
+
+	step(o["pre"].toString(), c.env, [=]
+	{
+		auto *p = new QProcess(this);
+		p->setProcessEnvironment(c.env); p->setWorkingDirectory(dir);
+		p->setProcessChannelMode(QProcess::ForwardedChannels);
+		auto done = [=] { p->deleteLater(); step(post, c.env, [] {}); };
+		connect(p, &QProcess::finished, this, done);
+		connect(p, &QProcess::errorOccurred, this, [=](QProcess::ProcessError err)
+		{
+			if (err != QProcess::FailedToStart) return;
+			QMessageBox::warning(this, "Launch failed", p->errorString());
+			done();
+		});
+		p->start(c.program, c.args);
+	});
+}
+
+void MainWindow::step(const QString &cmd, const QProcessEnvironment &env, std::function<void()> next)
+{
+	if (cmd.isEmpty()) return next();
+	auto *p = new QProcess(this);
+	p->setProcessEnvironment(env);
+	connect(p, &QProcess::finished, this, [=] { p->deleteLater(); next(); });
+
+#ifdef Q_OS_WIN
+	p->setProgram("cmd"); p->setNativeArguments("/c " + cmd); p->start();
+#else
+	p->start("/bin/sh", {"-c", cmd});
+#endif
+}
+
+void MainWindow::edit(int n)
+{
+	auto all = games();
+	QVariantMap g = n < 0 ? QVariantMap{{"runner", "native"}} : all[n].toMap();
+	QDialog d(this); d.setWindowTitle("Game properties");
+	auto *tabs = new QTabWidget; auto *page = new QWidget; auto *l = new QFormLayout(page);
+	auto *title = new QLineEdit(g["title"].toString()), *plat = new QLineEdit(g["platform"].toString()),
+		*target = new QLineEdit(g["target"].toString());
+	auto *runner = new QComboBox; auto *stack = new QStackedWidget; QList<Form *> forms;
+
+	for (auto &r : registry())
+	{
+		runner->addItem(r.name, r.id);
+		forms << new Form(r.fields, g); stack->addWidget(forms.last());
+	}
+
+	connect(runner, &QComboBox::currentIndexChanged, stack, &QStackedWidget::setCurrentIndex);
+	runner->setCurrentIndex(runner->findData(g["runner"])); stack->setCurrentIndex(runner->currentIndex());
+	auto *browse = new QPushButton("Browse...");
+
+	connect(browse, &QPushButton::clicked, &d, [&]
+	{
+		if (auto f = QFileDialog::getOpenFileName(&d); !f.isEmpty()) target->setText(f);
+	});
+
+	l->addRow("Title", title); l->addRow("Platform", plat); l->addRow("Runner", runner);
+	l->addRow("Executable / ROM", target); l->addRow("", browse);
+
+	const bool steam = !g["steamid"].toString().isEmpty();
+	auto *opts = new Form(steam ? common.mid(0, 3) : common, g);
+	tabs->addTab(page, "Game"); tabs->addTab(stack, "Runner"); tabs->addTab(opts, "Launch");
+	QMap<QString, QByteArray> art;
+
+	tabs->addTab(artPage(g["id"].toString(), art), "Artwork");
+	if (!run(d, tabs, "dlg/game") || title->text().isEmpty()) return;
+
+	g["title"] = title->text();
+	g["target"] = target->text();
+	g["runner"] = runner->currentData();
+	g["platform"] = plat->text().isEmpty() ? runner->currentText() : plat->text();
+	forms[runner->currentIndex()]->save(g); opts->save(g);
+
+	QString id = g["id"].toString();
+
+	if (n < 0)
+	{
+		id = add(g);
+	}
+	else
+	{
+		all[n] = g; db["games"] = all;
+	}
+
+	if (!id.isEmpty())
+	{
+		QDir().mkpath(dataDir() + "/art");
+		for (auto i = art.begin(); i != art.end(); ++i)
+		{
+			const QString path = dataDir() + "/art/" + id + "_" + i.key();
+			if (i.value().isEmpty())
+			{
+				QFile::remove(path);
+				continue;
+			}
+			QSaveFile out(path);
+			if (!out.open(QIODevice::WriteOnly) || out.write(i.value()) < 0 || !out.commit())
+			{
+				QMessageBox::warning(this, "Artwork", "Could not save " + path);
+			}
+		}
+	}
+	changed();
+	if (n < 0) { g["id"] = id; fetchArt(g, false); }
+}
+
+void MainWindow::prefs(const QString &platform)
+{
+	auto plats = db["platforms"].toMap(); auto pm = plats[platform].toMap();
+	const bool global = platform.isEmpty();
+
+	QVariantMap v = global ? db["global"].toMap() : pm["defaults"].toMap();
+	if (global) v["panelicons"] = QSettings().value("panelIcons", 16).toString();
+	QDialog d(this); d.setWindowTitle(global ? "Preferences" : platform + " preferences");
+
+	auto *tabs = new QTabWidget; QList<Form *> forms;
+	auto page = [&](const QString &name, const QList<Field> &f, const QVariantMap &val)
+	{
+		forms << new Form(f, val); tabs->addTab(forms.last(), name); return forms.last();
+	};
+
+	Form *general = global
+		? page("General", {{"sgdb", "SteamGridDB API key"}, {"protonmgr", "Proton manager command"},
+			{"panelicons", "Icon-only panel below (px)"}}, v)
+		: page("Appearance", {{"icon", "Icon (theme name or file)", false, themeIcons}}, pm);
+
+	page("Launch defaults", common, v);
+	for (auto &r : registry())
+	{
+		page(r.name, r.fields, v);
+	}
+
+	if (!run(d, tabs, "dlg/prefs")) return;
+
+	// Runners share keys such as "args"
+	QVariantMap out = v;
+	for (auto *f : forms) if (global || f != general)
+	{
+		QVariantMap m; f->save(m);
+		for (auto i = m.begin(); i != m.end(); ++i)
+		{
+			if (i.value() != v[i.key()].toString())
+			{
+				out[i.key()] = i.value();
+			}
+		}
+	}
+	if (global)
+	{
+		db["global"] = out;
+		QSettings().setValue("panelIcons", out["panelicons"].toString());
+		if (sgdb) sgdb->setApiKey(out["sgdb"].toString());
+	}
+	else
+	{
+		general->save(pm);
+		pm["defaults"] = out;
+		plats[platform] = pm;
+		db["platforms"] = plats;
+	}
+	changed();
+}
+
+void MainWindow::fetchArt(const QVariantMap &g, bool overwrite)
+{
+	if (sgdb)
+	{
+		sgdb->setApiKey(db["global"].toMap()["sgdb"].toString());
+		sgdb->fetch(g, overwrite);
+	}
+}
+
+bool MainWindow::imported(const QVariantMap &g) const
+{
+	for (const auto &v : games())
+	{
+		const auto o = v.toMap();
+		if (!g["steamid"].toString().isEmpty())
+		{
+			if (o["steamid"] == g["steamid"]) return true;
+		}
+		else if (o["platform"] == g["platform"] && o["target"] == g["target"])
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+void MainWindow::pick(const QList<QVariantMap> &found)
+{
+	if (found.isEmpty())
+	{
+		QMessageBox::information(this, "Import", "No games found.");
+		return;
+	}
+
+	QDialog d(this); d.setWindowTitle("Import games");
+	auto *l = new QVBoxLayout(&d);
+	auto *search = new QLineEdit; search->setPlaceholderText("Search..."); search->setClearButtonEnabled(true);
+	auto *items = new QListWidget;
+
+	for (int n = 0; n < found.size(); ++n)
+	{
+		const bool have = imported(found[n]);
+		auto *i = new QListWidgetItem(found[n]["title"].toString() + "  [" + found[n]["platform"].toString() + "]"
+			+ (have ? "  \u2713 already imported" : ""), items);
+		i->setData(Qt::UserRole, n); i->setData(Qt::UserRole + 1, have);
+		i->setCheckState(Qt::Unchecked);
+	}
+
+	auto *all = new QPushButton("Select all"); all->setAutoDefault(false);
+	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+	buttons->button(QDialogButtonBox::Ok)->setText("Import");
+	buttons->addButton(all, QDialogButtonBox::ActionRole);
+	l->addWidget(search); l->addWidget(items); l->addWidget(buttons);
+
+	connect(search, &QLineEdit::textChanged, &d, [=](const QString &t)
+	{
+		for (int r = 0; r < items->count(); ++r)
+		{
+			items->item(r)->setHidden(!items->item(r)->text().contains(t, Qt::CaseInsensitive));
+		}
+	});
+
+	connect(all, &QPushButton::clicked, &d, [=]
+	{
+		for (int r = 0; r < items->count(); ++r)
+		{
+			if (auto *i = items->item(r); !i->isHidden() && !i->data(Qt::UserRole + 1).toBool())
+			{
+				i->setCheckState(Qt::Checked);
+			}
+		}
+	});
+
+	connect(buttons, &QDialogButtonBox::accepted, &d, &QDialog::accept);
+	connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+
+	d.resize(520, 440); d.restoreGeometry(QSettings().value("dlg/import").toByteArray());
+	const bool ok = d.exec() == QDialog::Accepted;
+
+	QSettings().setValue("dlg/import", d.saveGeometry());
+
+	if (!ok) return;
+
+	QList<QVariantMap> added;
+	for (int r = 0; r < items->count(); ++r)
+		if (items->item(r)->checkState() == Qt::Checked)
+		{
+			auto g = found[items->item(r)->data(Qt::UserRole).toInt()];
+			g["id"] = add(g); added << g;
+		}
+	changed();
+	for (auto &g : added)
+	{
+		fetchArt(g, false);
+	}
+}
+
+void MainWindow::showAbout()
+{
+	QString text = QString("<h2>Qartridge</h2><p>%1</p><p>%2</p>").arg(
+		tr("Version %1").arg(QARTRIDGE_VERSION_STRING),
+		tr("A Qt-based game launcher for native, Steam, RetroArch and Wine games"));
+	text += "<p>© 2026 ItsZariep</p>";
+	text += "<p><a href=\"https://github.com/ItsZariep/Qartridge\">Source Code</a></p>";
+	QMessageBox::about(this, tr("About Qartridge"), text);
+}
+
+MainWindow::MainWindow()
+{
+	QFile f(dataDir() + "/data.json");
+
+	if (f.open(QIODevice::ReadOnly)) db = QJsonDocument::fromJson(f.readAll()).toVariant().toMap();
+	grid->setModel(&model); list->setModel(&model); list->setSelectionModel(grid->selectionModel());
+	grid->setViewMode(QListView::IconMode); grid->setResizeMode(QListView::Adjust);
+	grid->setMovement(QListView::Static); grid->setWordWrap(true);
+	list->setRootIsDecorated(false);
+
+	// SteamGridDB helper
+	sgdb = new Sgdb(statusBar(), this);
+	sgdb->setModel(&model);
+	sgdb->setApiKey(db["global"].toMap()["sgdb"].toString());
+
+	for (QAbstractItemView *v : {static_cast<QAbstractItemView *>(grid), static_cast<QAbstractItemView *>(list)})
+	{
+		v->setEditTriggers(QAbstractItemView::NoEditTriggers);
+		connect(v, &QAbstractItemView::activated, this, [this] { launch(); });
+		views->addWidget(v);
+	}
+
+	split->addWidget(platforms); split->addWidget(views); split->setStretchFactor(1, 1);
+	setCentralWidget(split);
+	zoom->setRange(64, 256); zoom->setMaximumWidth(160);
+	zoom->setValue(QSettings().value("zoom", 128).toInt());
+	statusBar()->addPermanentWidget(zoom);
+
+	auto *file = menuBar()->addMenu("&File");
+	file->addAction("&New entry...", QKeySequence::New, this, [this] { edit(-1); });
+	auto *imp = file->addMenu("&Import entry");
+
+	imp->addAction("From file...", this, [this]
+	{
+		QFile in(QFileDialog::getOpenFileName(this, "Import", {}, "JSON (*.json)"));
+
+		if (!in.open(QIODevice::ReadOnly)) return;
+		auto g = QJsonDocument::fromJson(in.readAll()).toVariant().toMap();
+		if (g["title"].toString().isEmpty()) return;
+
+		QMessageBox box(QMessageBox::Warning, "Import entry", "This entry can run commands. Import only if you trust it.",
+			QMessageBox::Yes | QMessageBox::No, this);
+		box.setDetailedText(QJsonDocument::fromVariant(g).toJson());
+		if (box.exec() == QMessageBox::Yes) { g["id"] = add(g); changed(); fetchArt(g, false); }
+	});
+
+	imp->addAction("From Steam", this, [this] { pick(importSteam()); });
+	imp->addAction("From RetroArch", this, [this] { pick(importRetroArch()); });
+	file->addAction("E&xit", QKeySequence::Quit, this, &QWidget::close);
+
+	auto *ed = menuBar()->addMenu("&Edit");
+	ed->addAction("&Launch", this, [this] { launch(); });
+	ed->addAction("&Edit...", this, [this] { if (current() >= 0) edit(current()); });
+	ed->addAction("&Remove", QKeySequence::Delete, this, [this]
+	{
+		const int n = current();
+		if (n < 0 || QMessageBox::question(this, "Remove", "Remove selected entry?") != QMessageBox::Yes) return;
+		auto all = games(); all.removeAt(n); db["games"] = all;
+		changed();
+	});
+
+	ed->addAction("E&xport...", this, [this]
+	{
+		const int n = current(); if (n < 0) return;
+		QFile out(QFileDialog::getSaveFileName(this, "Export", "entry.json", "JSON (*.json)"));
+		if (out.open(QIODevice::WriteOnly)) out.write(QJsonDocument::fromVariant(games()[n]).toJson());
+	});
+	ed->addAction("Fetch &artwork", this, [this] { if (current() >= 0) fetchArt(games()[current()].toMap(), true); });
+	ed->addSeparator();
+	ed->addAction("&Preferences...", this, [this] { prefs(""); });
+
+	auto *view = menuBar()->addMenu("&View");
+	auto *group = new QActionGroup(this);
+	mode = QSettings().value("mode", "grid").toString();
+
+	for (QString m : {"grid", "hero", "icons", "list"})
+	{
+		auto *a = view->addAction(m.left(1).toUpper() + m.mid(1), this, [this, m] { mode = m; fill(); });
+		a->setCheckable(true); a->setChecked(m == mode); group->addAction(a);
+	}
+
+	view->addAction("Zoom in", QKeySequence::ZoomIn, this, [this] { zoom->setValue(zoom->value() + 16); });
+	view->addAction("Zoom out", QKeySequence::ZoomOut, this, [this] { zoom->setValue(zoom->value() - 16); });
+	auto *tools = menuBar()->addMenu("&Tools");
+
+	tools->addAction("Launch &Proton Manager", this, [this]
+	{
+		auto a = QProcess::splitCommand(db["global"].toMap()["protonmgr"].toString());
+		if (a.isEmpty()) return prefs("");
+		const auto program = a.takeFirst();
+		if (!QProcess::startDetached(program, a)) QMessageBox::warning(this, "Error", "Could not start " + program);
+	});
+
+	tools->addAction("&Open data folder", this, []
+	{
+		QDir().mkpath(dataDir()); QDesktopServices::openUrl(QUrl::fromLocalFile(dataDir()));
+	});
+
+	auto *help = menuBar()->addMenu("&Help");
+	help->addAction("&About", this, [this] { showAbout(); });
+	help->addAction("About &Qt", qApp, &QApplication::aboutQt);
+
+	for (QAbstractItemView *v : {static_cast<QAbstractItemView *>(grid), static_cast<QAbstractItemView *>(list)})
+	{
+		v->setContextMenuPolicy(Qt::CustomContextMenu);
+		connect(v, &QWidget::customContextMenuRequested, this, [v, ed, file](QPoint pt)
+		{
+			const auto i = v->indexAt(pt);
+			if (!i.isValid())
+			{
+				file->exec(v->viewport()->mapToGlobal(pt));
+				return;
+			}
+			v->setCurrentIndex(i);
+			ed->exec(v->viewport()->mapToGlobal(pt));
+		});
+	}
+
+	// empty library
+	auto *box = new QVBoxLayout(empty);
+	auto *hint = new QLabel("No games yet");
+	auto *addButton = new QPushButton("Add / Import...");
+	addButton->setMenu(file);
+	box->addStretch();
+	box->addWidget(hint, 0, Qt::AlignHCenter);
+	box->addWidget(addButton, 0, Qt::AlignHCenter);
+	box->addStretch();
+	views->addWidget(empty);
+	empty->setContextMenuPolicy(Qt::CustomContextMenu);
+	connect(empty, &QWidget::customContextMenuRequested, this,
+		[this, file](QPoint pt)
+		{
+			file->exec(empty->mapToGlobal(pt));
+		});
+
+	view->addSeparator();
+	showMenu = QSettings().value("menubar", true).toBool();
+	auto *toggle = view->addAction("Show &menubar");
+	toggle->setShortcut(QKeySequence("Ctrl+M"));
+	toggle->setCheckable(true); toggle->setChecked(showMenu);
+
+	connect(toggle, &QAction::toggled, this, [this](bool on) { showMenu = on; menuBar()->setVisible(on); });
+
+	// keep shortcuts working while the menubar is hidden
+	for (auto *m : {file, ed, view, tools, help})
+	{
+		addActions(m->actions());
+	}
+
+	connect(menuBar(), &QMenuBar::triggered, this, [this] { if (!showMenu) menuBar()->hide(); });
+	menuBar()->setNativeMenuBar(false);
+	menuBar()->setVisible(showMenu);
+	qApp->installEventFilter(this);
+
+	connect(zoom, &QSlider::valueChanged, this, [this] { fill(); });
+	connect(platforms, &QListWidget::currentRowChanged, this, [this] { fill(); });
+	connect(split, &QSplitter::splitterMoved, this, [this] { compact(); });
+
+	platforms->setContextMenuPolicy(Qt::CustomContextMenu);
+	connect(platforms, &QWidget::customContextMenuRequested, this, [this](QPoint pt)
+	{
+		auto *i = platforms->itemAt(pt);
+		if (!i || i->data(Qt::UserRole).toString().isEmpty()) return;
+		const QString name = i->data(Qt::UserRole).toString();
+		QMenu m; if (m.addAction("Preferences...") == m.exec(platforms->mapToGlobal(pt))) prefs(name);
+	});
+
+	resize(900, 600); split->setSizes({180, 720});
+	QSettings s;
+	restoreGeometry(s.value("geometry").toByteArray());
+	split->restoreState(s.value("split").toByteArray());
+	list->header()->restoreState(s.value("header").toByteArray());
+	fillPlatforms();
+}
+
+void MainWindow::closeEvent(QCloseEvent *e)
+{
+	QSettings s;
+	s.setValue("geometry", saveGeometry()); s.setValue("split", split->saveState());
+	s.setValue("header", list->header()->saveState());
+	s.setValue("menubar", showMenu);
+	s.setValue("mode", mode); s.setValue("zoom", zoom->value());
+	QMainWindow::closeEvent(e);
+}
