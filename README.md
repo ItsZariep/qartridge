@@ -11,7 +11,7 @@ standalone executables.
 - Setup envvars and pre/post exec commands
 - Non-heavy UI, just native Qt
 - Import games from your library (Steam, GOG account, RetroArch)
-- Download and launch GOG games using `gogdl` (bundled with Heroic Games Launcher)
+- Download and launch GOG games using `gogdl` (downloaded automatically if missing)
 - SteamGriDB integration
 
 ## Requirements:

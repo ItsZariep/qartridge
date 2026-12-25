@@ -32,12 +32,26 @@ bool writeJson(const QString &path, const QJsonObject &o, bool ownerOnly)
 	return true;
 }
 
+static QString executableFile(const QString &path)
+{
+	if (path.isEmpty()) return {};
+	QFileInfo info(path);
+	if (!info.exists() || !info.isFile()) return {};
+	if (!info.isExecutable())
+	{
+		QFile::setPermissions(path, info.permissions()
+			| QFileDevice::ExeOwner | QFileDevice::ExeGroup | QFileDevice::ExeOther);
+		info.refresh();
+	}
+	return info.isExecutable() ? info.absoluteFilePath() : QString();
+}
+
 QString findProgram(const QString &name, const QStringList &fallbacks)
 {
 	if (auto p = QStandardPaths::findExecutable(name); !p.isEmpty()) return p;
 	for (const auto &p : fallbacks)
 	{
-		if (QFileInfo(p).isExecutable()) return p;
+		if (auto found = executableFile(p); !found.isEmpty()) return found;
 	}
 	return {};
 }

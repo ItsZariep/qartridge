@@ -257,81 +257,208 @@ QString installedFile()
 	return dataPath("gog_installed.json");
 }
 
-QString findGogdl(const QString &custom)
+QString executableFile(const QString &path)
 {
-	if (!custom.isEmpty()) return custom;
-
-	return findProgram("gogdl", {
-		"/opt/Heroic/resources/app.asar.unpacked/build/bin/x64/linux/gogdl",
-		"/opt/heroic/resources/app.asar.unpacked/build/bin/x64/linux/gogdl",
-		"/usr/lib/heroic/resources/app.asar.unpacked/build/bin/x64/linux/gogdl",
-		"/usr/share/heroic/resources/app.asar.unpacked/build/bin/x64/linux/gogdl",
-		"/var/lib/flatpak/app/com.heroicgameslauncher.hgl/current/active/files/resources/app.asar.unpacked/build/bin/x64/linux/gogdl",
-		QDir::homePath() + "/.local/share/flatpak/app/com.heroicgameslauncher.hgl/current/active/files/resources/app.asar.unpacked/build/bin/x64/linux/gogdl",
-	});
+	if (path.isEmpty()) return {};
+	QFileInfo info(path);
+	if (!info.exists() || !info.isFile()) return {};
+	if (!info.isExecutable())
+	{
+		QFile::setPermissions(path, info.permissions()
+			| QFileDevice::ExeOwner | QFileDevice::ExeGroup | QFileDevice::ExeOther);
+		info.refresh();
+	}
+	return info.isExecutable() ? info.absoluteFilePath() : QString();
 }
 
-QJsonObject heroicSettings()
+QString gogdlTarget()
 {
-	const QStringList configs{
-		QDir::homePath() + "/.config/heroic/config.json",
-		QDir::homePath() + "/.var/app/com.heroicgameslauncher.hgl/config/heroic/config.json",
-	};
-	for (const auto &path : configs)
+#ifdef Q_OS_WIN
+	return dataPath("bin/gogdl.exe");
+#else
+	return dataPath("bin/gogdl");
+#endif
+}
+
+QString gogdlAsset()
+{
+#if defined(Q_OS_WIN)
+#if defined(Q_PROCESSOR_ARM_64) || defined(__aarch64__)
+	return "gogdl_windows_arm64.exe";
+#else
+	return "gogdl_windows_x86_64.exe";
+#endif
+#elif defined(Q_OS_MACOS)
+#if defined(Q_PROCESSOR_ARM_64) || defined(__aarch64__)
+	return "gogdl_macos_arm64";
+#else
+	return "gogdl_macos_x86_64";
+#endif
+#else
+#if defined(Q_PROCESSOR_ARM_64) || defined(__aarch64__)
+	return "gogdl_linux_arm64";
+#else
+	return "gogdl_linux_x86_64";
+#endif
+#endif
+}
+
+QString findGogdl(const QString &custom)
+{
+	if (!custom.isEmpty())
 	{
-		QFile f(path);
-		if (!f.open(QIODevice::ReadOnly)) continue;
-		return QJsonDocument::fromJson(f.readAll()).object()["defaultSettings"].toObject();
+		QString path = custom;
+		if (path.startsWith('~')) path = QDir::homePath() + path.mid(1);
+		if (auto p = executableFile(path); !p.isEmpty()) return p;
+		if (auto p = QStandardPaths::findExecutable(path); !p.isEmpty()) return p;
+		// Invalid custom path: fall back to auto-detection
 	}
+
+	return findProgram("gogdl", {gogdlTarget(), QDir::homePath() + "/.local/bin/gogdl"});
+}
+
+QString ensureGogdl(const QString &custom, QString *error)
+{
+	if (auto found = findGogdl(custom); !found.isEmpty()) return found;
+
+	const QString target = gogdlTarget();
+	const QString url = "https://github.com/Heroic-Games-Launcher/heroic-gogdl/releases/latest/download/" + gogdlAsset();
+
+	QProgressDialog progress(QObject::tr("Downloading gogdl..."), QObject::tr("Cancel"), 0, 100, QApplication::activeWindow());
+	progress.setWindowTitle(QObject::tr("GOG"));
+	progress.setWindowModality(Qt::WindowModal);
+	progress.setMinimumDuration(0);
+	progress.setAutoClose(false);
+	progress.setAutoReset(false);
+
+	QNetworkRequest req{QUrl(url)};
+	req.setTransferTimeout(120000);
+	req.setRawHeader("User-Agent", "Qartridge/" QARTRIDGE_VERSION_STRING);
+	req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+
+	QNetworkAccessManager nam;
+	QNetworkReply *reply = nam.get(req);
+	QEventLoop loop;
+	bool canceled = false;
+
+	QObject::connect(reply, &QNetworkReply::downloadProgress, &loop, [&](qint64 done, qint64 total)
+	{
+		if (total > 0)
+		{
+			progress.setRange(0, 100);
+			progress.setValue(int(done * 100 / total));
+		}
+		else progress.setRange(0, 0);
+	});
+	QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+	QObject::connect(&progress, &QProgressDialog::canceled, &loop, [&]
+	{
+		canceled = true;
+		reply->abort();
+	});
+
+	progress.show();
+	QCoreApplication::processEvents();
+	loop.exec();
+
+	const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+	const QString replyError = reply->errorString();
+	const QByteArray data = reply->readAll();
+	const bool ok = !canceled && reply->error() == QNetworkReply::NoError && status == 200 && data.size() > 10000;
+	reply->deleteLater();
+	progress.close();
+	QCoreApplication::processEvents();
+
+	if (!ok)
+	{
+		if (error) *error = canceled
+			? QObject::tr("gogdl download cancelled.")
+			: QObject::tr("Could not download gogdl: %1").arg(status && status != 200 ? QString::number(status) : replyError);
+		return {};
+	}
+
+	QDir().mkpath(QFileInfo(target).absolutePath());
+	QSaveFile f(target);
+	if (!f.open(QIODevice::WriteOnly) || f.write(data) < 0 || !f.commit())
+	{
+		if (error) *error = QObject::tr("Could not save gogdl to %1").arg(target);
+		return {};
+	}
+#ifdef Q_OS_UNIX
+	QFile::setPermissions(target, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner
+		| QFileDevice::ReadGroup | QFileDevice::ExeGroup | QFileDevice::ReadOther | QFileDevice::ExeOther);
+#endif
+	if (auto found = executableFile(target); !found.isEmpty()) return found;
+
+	if (error) *error = QObject::tr("The downloaded gogdl is not executable: %1").arg(target);
 	return {};
+}
+
+bool looksExecutable(const QString &path)
+{
+	if (path.endsWith(".sh", Qt::CaseInsensitive) || path.endsWith(".AppImage", Qt::CaseInsensitive)) return true;
+	QFile f(path);
+	if (!f.open(QIODevice::ReadOnly)) return false;
+	const QByteArray head = f.read(4);
+	return head.startsWith("\x7f" "ELF") || head.startsWith("#!");
+}
+
+void ensureGameExecutables(const QString &root, const QString &platform)
+{
+	if (root.isEmpty() || platform != "linux" || !QDir(root).exists()) return;
+
+	executableFile(root + "/start.sh");
+	executableFile(root + "/support/postinst.sh");
+
+	QDirIterator it(root, QDir::Files | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+	while (it.hasNext())
+	{
+		const QString path = it.next();
+		const QFileInfo info = it.fileInfo();
+		if (info.isSymLink() || info.isExecutable()) continue;
+		if (looksExecutable(path)) executableFile(path);
+	}
 }
 
 QString defaultInstallPath()
 {
-	auto settings = heroicSettings();
-	if (auto path = settings["defaultInstallPath"].toString(); !path.isEmpty())
-	{
-		return QDir::cleanPath(path);
-	}
 	return QDir::homePath() + "/Games/Qartridge";
 }
 
 struct WineInfo
 {
-	QString bin, prefix, prefixDir, steamPath;
+	QString bin, prefixDir, steamPath;
 	bool proton = false;
 };
 
 WineInfo findWine(const QString &preferred = {})
 {
-	auto settings = heroicSettings();
 	WineInfo w;
-	auto version = settings["wineVersion"].toObject();
-	w.bin = version["bin"].toString();
-	w.proton = version["type"].toString() == "proton" || QFileInfo(w.bin).fileName() == "proton";
-	if (!preferred.isEmpty() && QFileInfo(preferred).isExecutable())
+	w.prefixDir = dataPath("gog-prefix");
+	w.steamPath = QDir::homePath() + "/.steam/steam";
+
+	auto setBinary = [&](const QString &path)
 	{
-		w.bin = preferred;
-		w.proton = QFileInfo(preferred).fileName() == "proton"
-			|| preferred.contains("proton", Qt::CaseInsensitive);
-	}
-	w.prefix = settings["winePrefix"].toString();
-	w.prefixDir = settings["defaultWinePrefixDir"].toString();
-	if (w.prefixDir.isEmpty()) w.prefixDir = settings["defaultWinePrefix"].toString();
-	w.steamPath = settings["defaultSteamPath"].toString();
-	if (w.steamPath.isEmpty()) w.steamPath = QDir::homePath() + "/.steam/steam";
-	if (w.prefix.isEmpty()) w.prefix = dataPath("gog-prefix");
-	if (w.prefixDir.isEmpty()) w.prefixDir = w.prefix;
+		auto p = executableFile(path);
+		if (p.isEmpty()) return false;
+		w.bin = p;
+		w.proton = QFileInfo(p).fileName() == "proton" || p.contains("proton", Qt::CaseInsensitive);
+		return true;
+	};
 
-	if (!w.bin.isEmpty() && QFileInfo(w.bin).isExecutable()) return w;
+	if (!preferred.isEmpty() && setBinary(preferred)) return w;
 
-	w.proton = false;
 	for (auto name : {"wine", "wine64"})
 	{
-		if (auto p = QStandardPaths::findExecutable(name); !p.isEmpty())
+		if (auto p = QStandardPaths::findExecutable(name); setBinary(p)) return w;
+	}
+
+	for (auto rel : {"/.steam/steam/compatibilitytools.d", "/.local/share/Steam/compatibilitytools.d"})
+	{
+		const QDir dir(QDir::homePath() + rel);
+		for (const auto &name : dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot))
 		{
-			w.bin = p;
-			break;
+			if (setBinary(dir.filePath(name + "/proton"))) return w;
 		}
 	}
 	return w;
@@ -398,27 +525,6 @@ Installed installedInfo(const QString &id)
 	return out;
 }
 
-Installed heroicInstalled(const QString &id)
-{
-	const QStringList files{
-		QDir::homePath() + "/.config/heroic/gog_store/installed.json",
-		QDir::homePath() + "/.var/app/com.heroicgameslauncher.hgl/config/heroic/gog_store/installed.json",
-	};
-	for (const auto &path : files)
-	{
-		QFile f(path);
-		if (!f.open(QIODevice::ReadOnly)) continue;
-		for (const auto &v : QJsonDocument::fromJson(f.readAll()).object()["installed"].toArray())
-		{
-			auto o = v.toObject();
-			if (o["appName"].toString() != id || o["is_dlc"].toBool()) continue;
-			const QString installPath = o["install_path"].toString();
-			if (installPath.isEmpty()) continue;
-			return {installPath, o["platform"].toString(), QFileInfo(installPath).fileName()};
-		}
-	}
-	return {};
-}
 
 QString gogdlInfo(const QString &gogdl, const QString &auth, const QString &id, const QString &platform)
 {
@@ -773,12 +879,8 @@ QMap<QString, QString> gogArtUrls(const QVariantMap &g)
 InstallJob gogInstall(const QVariantMap &g, QString *error)
 {
 	const QString id = g["gogid"].toString();
-	const QString gogdl = findGogdl(g["gogdl"].toString());
-	if (gogdl.isEmpty())
-	{
-		*error = QObject::tr("gogdl was not found. Install Heroic Games Launcher or gogdl to download GOG games.");
-		return {};
-	}
+	const QString gogdl = ensureGogdl(g["gogdl"].toString(), error);
+	if (gogdl.isEmpty()) return {};
 
 	Account a = loadAccount();
 	if (!writeGogdlAuth(a))
@@ -823,8 +925,10 @@ InstallJob gogInstall(const QVariantMap &g, QString *error)
 		if (name.isEmpty()) name = id;
 
 		auto all = loadInstalled();
-		all[id] = QJsonObject{{"path", dir.filePath(name)}, {"platform", platform}, {"folder", name}};
+		const QString installPath = dir.filePath(name);
+		all[id] = QJsonObject{{"path", installPath}, {"platform", platform}, {"folder", name}};
 		saveInstalled(all);
+		ensureGameExecutables(installPath, platform);
 	};
 
 	return {gogdl, {"--auth-config-path", gogdlAuthFile(), "download", id, "--platform", platform,
@@ -834,41 +938,51 @@ InstallJob gogInstall(const QVariantMap &g, QString *error)
 Command gogLaunch(const QVariantMap &o, QProcessEnvironment env)
 {
 	const QString id = o["gogid"].toString();
-	Installed installed = installedInfo(id);
-	if (installed.path.isEmpty() || !QDir(installed.path).exists()) installed = heroicInstalled(id);
-	const QString gogdl = findGogdl(o["gogdl"].toString());
-	if (installed.path.isEmpty() || !QDir(installed.path).exists() || gogdl.isEmpty())
+	const Installed installed = installedInfo(id);
+	QString downloadError;
+	const QString gogdl = ensureGogdl(o["gogdl"].toString(), &downloadError);
+	if (gogdl.isEmpty())
 	{
-		return {{}, {}, env, QObject::tr("Could not launch the GOG game. Check that gogdl is available.")};
+		return {{}, {}, env, downloadError.isEmpty()
+			? QObject::tr("gogdl was not found or is not executable. Install gogdl or set a valid gogdl binary in Preferences > GOG.")
+			: downloadError};
+	}
+	if (installed.path.isEmpty() || !QDir(installed.path).exists())
+	{
+		return {{}, {}, env, QObject::tr("The GOG game is not installed.")};
 	}
 
-	QStringList args{"launch", installed.path, id, "--platform", installed.platform.isEmpty() ? "windows" : installed.platform};
+	const QString platform = installed.platform.isEmpty() ? "windows" : installed.platform;
+	ensureGameExecutables(installed.path, platform);
+
+	QStringList args{"launch", installed.path, id, "--platform", platform};
 	QProcessEnvironment e = env;
 #ifndef Q_OS_WIN
-	if (installed.platform == "windows")
+	if (platform == "windows")
 	{
 		const WineInfo w = findWine(o["wine"].toString());
-		if (!w.bin.isEmpty())
+		if (w.bin.isEmpty())
 		{
-			// ProtonFixes derives the game id from STEAM_COMPAT_DATA_PATH, so use
-			// a per-game prefix folder that contains the numeric GOG id.
-			const QString prefix = QDir(w.prefixDir).filePath(id);
-			QDir().mkpath(prefix);
-			if (w.proton)
-			{
-				args << "--no-wine" << "--wrapper" << ("\"" + w.bin + "\" waitforexitandrun");
-				e.insert("STEAM_COMPAT_DATA_PATH", prefix);
-				e.insert("STEAM_COMPAT_CLIENT_INSTALL_PATH", w.steamPath);
-				e.insert("STEAM_COMPAT_APP_ID", "0");
-				e.insert("SteamAppId", "0");
-				e.insert("SteamGameId", "heroic-" + id);
-				e.insert("WINEPREFIX", prefix);
-				e.insert("PROTONPATH", QFileInfo(w.bin).absolutePath());
-			}
-			else
-			{
-				args << "--wine" << w.bin << "--wine-prefix" << prefix;
-			}
+			return {{}, {}, env, QObject::tr("No Wine/Proton installation found. Install Wine or configure a Proton/Wine binary in Preferences.")};
+		}
+		// ProtonFixes derives the game id from STEAM_COMPAT_DATA_PATH, so use
+		// a per-game prefix folder that contains the numeric GOG id.
+		const QString prefix = QDir(w.prefixDir).filePath(id);
+		QDir().mkpath(prefix);
+		if (w.proton)
+		{
+			args << "--no-wine" << "--wrapper" << ("\"" + w.bin + "\" waitforexitandrun");
+			e.insert("STEAM_COMPAT_DATA_PATH", prefix);
+			e.insert("STEAM_COMPAT_CLIENT_INSTALL_PATH", w.steamPath);
+			e.insert("STEAM_COMPAT_APP_ID", "0");
+			e.insert("SteamAppId", "0");
+			e.insert("SteamGameId", "qartridge-" + id);
+			e.insert("WINEPREFIX", prefix);
+			e.insert("PROTONPATH", QFileInfo(w.bin).absolutePath());
+		}
+		else
+		{
+			args << "--wine" << w.bin << "--wine-prefix" << prefix;
 		}
 	}
 #endif
@@ -877,8 +991,7 @@ Command gogLaunch(const QVariantMap &o, QProcessEnvironment env)
 
 QString gogInstalledPath(const QString &id)
 {
-	Installed installed = installedInfo(id);
-	if (installed.path.isEmpty() || !QDir(installed.path).exists()) installed = heroicInstalled(id);
+	const Installed installed = installedInfo(id);
 	return !installed.path.isEmpty() && QDir(installed.path).exists() ? installed.path : QString();
 }
 
@@ -887,8 +1000,7 @@ bool gogUninstall(const QString &id, QString *error)
 	if (error) error->clear();
 
 	auto all = loadInstalled();
-	QString path = all[id].toObject()["path"].toString();
-	if (path.isEmpty()) path = heroicInstalled(id).path;
+	const QString path = all[id].toObject()["path"].toString();
 	if (!path.isEmpty())
 	{
 		const QString home = QDir::homePath();
@@ -924,7 +1036,7 @@ bool gogUninstall(const QString &id, QString *error)
 REGISTER_PLUGIN(gog,
 	.id = "gog", .name = "GOG",
 	.build = gogLaunch,
-	.settings = {{"gogdir", "Games folder (empty = automatic)"}, {"gogdl", "gogdl binary (empty = automatic)"}},
+	.settings = {{"gogdir", "Games folder (empty = automatic)"}, {"gogdl", "gogdl binary (empty = auto-download)"}},
 	.runner = false,
 	.idKey = "gogid",
 	.managed = true,
