@@ -22,6 +22,7 @@ public:
 	void setApiKey(const QString &key) { apiKey = key; }
 
 	void fetch(const QVariantMap &game, bool overwrite);
+	void fetchUrls(const QVariantMap &game, const QMap<QString, QString> &urls, bool overwrite);
 
 	QIcon progressIcon(int percent, const QStyle *style) const;
 
@@ -32,6 +33,7 @@ signals:
 
 private:
 	void api(const QString &url, std::function<void(QByteArray)> done);
+	void downloadArt(const QString &gid, const QString &key, const QString &url, bool overwrite);
 	void pump();
 
 	QStatusBar *status;
