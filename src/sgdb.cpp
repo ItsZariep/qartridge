@@ -92,6 +92,100 @@ void Sgdb::pump()
 	}
 }
 
+void Sgdb::downloadArt(const QString &gid, const QString &key, const QString &url, bool overwrite)
+{
+	if (url.isEmpty()) return;
+	const QString path = dataDir() + "/art/" + gid + "_" + key;
+	if (!overwrite && QFile::exists(path)) return;
+
+	// Only the artwork kind shown in the current view may touch the item icon
+	const bool visible = key == (mode == "list" ? "icons" : mode);
+	const QString pid = gid + "_" + key;
+
+	auto setIcon = [=](const QIcon &icon)
+	{
+		if (!visible || !model) return;
+		for (int r = 0; r < model->rowCount(); ++r)
+		{
+			auto *item = model->item(r);
+			if (item->data(Qt::UserRole + 2) != gid) continue;
+			if (!item->data(Qt::UserRole + 3).isValid())
+			{
+				item->setData(QVariant::fromValue(item->icon()), Qt::UserRole + 3);
+			}
+			item->setIcon(icon);
+		}
+	};
+
+	auto restoreIcon = [=](const QString &imagePath)
+	{
+		if (!visible || !model) return;
+		for (int r = 0; r < model->rowCount(); ++r)
+		{
+			auto *item = model->item(r);
+			if (item->data(Qt::UserRole + 2) != gid) continue;
+			const QVariant original = item->data(Qt::UserRole + 3);
+			if (!imagePath.isEmpty()) item->setIcon(QIcon(QPixmap(imagePath)));
+			else if (original.isValid()) item->setIcon(original.value<QIcon>());
+			item->setData(QVariant(), Qt::UserRole + 3);
+		}
+	};
+
+	queue << [=]
+	{
+		QNetworkRequest r{QUrl(url)};
+		r.setTransferTimeout(30000);
+		auto *reply = net.get(r);
+		artProgress[pid] = 0;
+		setIcon(progressIcon(0, QApplication::style()));
+		connect(reply, &QNetworkReply::downloadProgress, this, [=](qint64 done, qint64 total)
+		{
+			if (total <= 0) return;
+			const int pct = int(done * 100 / total);
+			if (pct != artProgress[pid])
+			{
+				artProgress[pid] = pct;
+				setIcon(progressIcon(pct, QApplication::style()));
+			}
+		});
+		connect(reply, &QNetworkReply::finished, this, [=]
+		{
+			reply->deleteLater(); --active;
+			const QByteArray img = reply->error() ? QByteArray() : reply->readAll();
+			artProgress.remove(pid);
+			if (img.isEmpty())
+			{
+				restoreIcon(QFile::exists(path) ? path : QString());
+				pump();
+				return;
+			}
+			if (!overwrite && QFile::exists(path))
+			{
+				restoreIcon(path);
+				pump();
+				return;
+			}
+
+			QDir().mkpath(dataDir() + "/art");
+			QFile f(path);
+			if (f.open(QIODevice::WriteOnly)) f.write(img);
+			restoreIcon(path);
+			emit artworkUpdated(gid, key, path);
+			pump();
+		});
+	};
+	pump();
+}
+
+void Sgdb::fetchUrls(const QVariantMap &g, const QMap<QString, QString> &urls, bool overwrite)
+{
+	const QString gid = g["id"].toString();
+	for (const QString &key : {"grid", "hero", "icons"})
+	{
+		if (urls.contains(key)) downloadArt(gid, key, urls[key], overwrite);
+	}
+}
+
 void Sgdb::fetch(const QVariantMap &g, bool overwrite)
 {
 	if (apiKey.isEmpty())
@@ -102,18 +196,6 @@ void Sgdb::fetch(const QVariantMap &g, bool overwrite)
 
 	const QString base = "https://www.steamgriddb.com/api/v2/", gid = g["id"].toString(),
 		steam = g["steamid"].toString();
-
-	auto refresh = [=]
-	{
-		if (!model) return;
-		for (int r = 0; r < model->rowCount(); ++r)
-		{
-			if (model->item(r)->data(Qt::UserRole + 2) == gid)
-			{
-				model->item(r)->setIcon(progressIcon(artProgress[gid], QApplication::style()));
-			}
-		}
-	};
 
 	auto fetch = [=](int game)
 	{
@@ -127,54 +209,7 @@ void Sgdb::fetch(const QVariantMap &g, bool overwrite)
 				+ (key == "grid" ? "?dimensions=600x900" : ""), [=](QByteArray b)
 			{
 				const QString url = dataField(b)[0]["url"].toString();
-				if (url.isEmpty()) return;
-
-				queue << [=]
-				{
-					QNetworkRequest r{QUrl(url)};
-					r.setTransferTimeout(30000);
-					auto *reply = net.get(r);
-					artProgress[gid] = 0;
-					refresh();
-					connect(reply, &QNetworkReply::downloadProgress, this, [=](qint64 done, qint64 total)
-					{
-						if (total <= 0) return;
-						const int pct = int(done * 100 / total);
-						if (pct != artProgress[gid])
-						{
-							artProgress[gid] = pct;
-							refresh();
-						}
-					});
-					connect(reply, &QNetworkReply::finished, this, [=]
-					{
-						reply->deleteLater(); --active;
-						const QByteArray img = reply->error() ? QByteArray() : reply->readAll();
-						artProgress.remove(gid);
-						if (img.isEmpty()) { pump(); return; }
-						if (!overwrite && QFile::exists(path)) { pump(); return; }
-
-						QDir().mkpath(dataDir() + "/art");
-						QFile f(path);
-						if (f.open(QIODevice::WriteOnly)) f.write(img);
-						if (key == (mode == "list" ? "icons" : mode))
-						{
-							if (model)
-							{
-								for (int r = 0; r < model->rowCount(); ++r)
-								{
-									if (model->item(r)->data(Qt::UserRole + 2) == gid)
-									{
-										model->item(r)->setIcon(QIcon(QPixmap(path)));
-									}
-								}
-							}
-						}
-						emit artworkUpdated(gid, key, path);
-						pump();
-					});
-				};
-				pump();
+				if (!url.isEmpty()) downloadArt(gid, key, url, overwrite);
 			});
 		}
 	};

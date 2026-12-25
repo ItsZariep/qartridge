@@ -7,10 +7,11 @@ standalone executables.
 
 ## Features:
 
-- Manage Native, Steam and Libretro games
+- Manage Native, Steam, GOG and Libretro games
 - Setup envvars and pre/post exec commands
 - Non-heavy UI, just native Qt
-- Import games from your library
+- Import games from your library (Steam, GOG account, RetroArch)
+- Download and launch GOG games using `gogdl` (bundled with Heroic Games Launcher)
 - SteamGriDB integration
 
 ## Requirements:

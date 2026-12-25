@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "gog.h"
 
 #include <QPainter>
 #include <QPen>
@@ -256,6 +257,8 @@ void MainWindow::fill()
 	grid->setIconSize(s); grid->setGridSize(s + QSize(20, 40));
 	list->setIconSize({z / 4, z / 4});
 	views->setCurrentWidget(!model.rowCount() ? empty : mode == "list" ? static_cast<QWidget *>(list) : grid);
+	grid->doItemsLayout(); list->doItemsLayout();
+	grid->viewport()->update(); list->viewport()->update();
 }
 
 void MainWindow::launch()
@@ -284,17 +287,41 @@ void MainWindow::launch()
 		}
 	}
 
-	Command c;
-
-	for (auto &r : registry())
+	const bool gogEntry = !o["gogid"].toString().isEmpty();
+	if (gogEntry)
 	{
-		if (r.id == g["runner"].toString())
+		QString error;
+		if (!gogEnsureInstalled(o, this, &error))
 		{
-			c = r.build(o, e);
+			QMessageBox::warning(this, "GOG", error);
+			return;
 		}
 	}
 
-	if (auto ov = o["override"].toString(); !ov.isEmpty() && g["steamid"].toString().isEmpty())
+	Command c;
+
+	if (gogEntry && o["target"].toString().isEmpty())
+	{
+		c = gogLaunch(o, e);
+		if (c.program.isEmpty())
+		{
+			QMessageBox::warning(this, "GOG", "Could not launch the GOG game. Check that gogdl is available.");
+			return;
+		}
+	}
+	else
+	{
+		for (auto &r : registry())
+		{
+			if (r.id == g["runner"].toString())
+			{
+				c = r.build(o, e);
+			}
+		}
+	}
+
+	if (auto ov = o["override"].toString(); !ov.isEmpty() && g["steamid"].toString().isEmpty()
+		&& g["gogid"].toString().isEmpty())
 	{
 		QStringList out;
 		for (auto &tok : QProcess::splitCommand(ov))
@@ -307,7 +334,8 @@ void MainWindow::launch()
 			c.args = out;
 		}
 	}
-	const QString dir = g["steamid"].toString().isEmpty() ? QFileInfo(g["target"].toString()).absolutePath() : QString();
+	const QString dir = g["steamid"].toString().isEmpty() && g["gogid"].toString().isEmpty()
+		? QFileInfo(g["target"].toString()).absolutePath() : QString();
 	const QString post = o["post"].toString();
 
 	step(o["pre"].toString(), c.env, [=]
@@ -369,7 +397,7 @@ void MainWindow::edit(int n)
 	l->addRow("Title", title); l->addRow("Platform", plat); l->addRow("Runner", runner);
 	l->addRow("Executable / ROM", target); l->addRow("", browse);
 
-	const bool steam = !g["steamid"].toString().isEmpty();
+	const bool steam = !g["steamid"].toString().isEmpty() || !g["gogid"].toString().isEmpty();
 	auto *opts = new Form(steam ? common.mid(0, 3) : common, g);
 	tabs->addTab(page, "Game"); tabs->addTab(stack, "Runner"); tabs->addTab(opts, "Launch");
 	QMap<QString, QByteArray> art;
@@ -475,10 +503,17 @@ void MainWindow::prefs(const QString &platform)
 
 void MainWindow::fetchArt(const QVariantMap &g, bool overwrite)
 {
-	if (sgdb)
+	if (!sgdb) return;
+	const QString apiKey = db["global"].toMap()["sgdb"].toString();
+	sgdb->setApiKey(apiKey);
+	if (!apiKey.isEmpty())
 	{
-		sgdb->setApiKey(db["global"].toMap()["sgdb"].toString());
 		sgdb->fetch(g, overwrite);
+		return;
+	}
+	if (!g["gogid"].toString().isEmpty())
+	{
+		sgdb->fetchUrls(g, gogArtUrls(g), overwrite);
 	}
 }
 
@@ -563,7 +598,21 @@ void MainWindow::pick(const QList<QVariantMap> &found)
 			auto g = found[items->item(r)->data(Qt::UserRole).toInt()];
 			g["id"] = add(g); added << g;
 		}
+
 	changed();
+	if (!added.isEmpty())
+	{
+		// Make sure imported games are visible even if a platform filter was active
+		for (int r = 0; r < platforms->count(); ++r)
+		{
+			if (platforms->item(r)->data(Qt::UserRole).toString().isEmpty())
+			{
+				platforms->setCurrentRow(r);
+				break;
+			}
+		}
+		fill();
+	}
 	for (auto &g : added)
 	{
 		fetchArt(g, false);
@@ -574,7 +623,7 @@ void MainWindow::showAbout()
 {
 	QString text = QString("<h2>Qartridge</h2><p>%1</p><p>%2</p>").arg(
 		tr("Version %1").arg(QARTRIDGE_VERSION_STRING),
-		tr("A Qt-based game launcher for native, Steam, RetroArch and Wine games"));
+		tr("A Qt-based game launcher for native, Steam, GOG, RetroArch and Wine games"));
 	text += "<p>© 2026 ItsZariep</p>";
 	text += "<p><a href=\"https://github.com/ItsZariep/Qartridge\">Source Code</a></p>";
 	QMessageBox::about(this, tr("About Qartridge"), text);
@@ -628,6 +677,18 @@ MainWindow::MainWindow()
 
 	imp->addAction("From Steam", this, [this] { pick(importSteam()); });
 	imp->addAction("From RetroArch", this, [this] { pick(importRetroArch()); });
+	imp->addAction("From GOG", this, [this]
+	{
+		if (!gogLoggedIn() && !gogLogin(this)) return;
+		QString error;
+		auto found = importGog(this, &error);
+		if (!error.isEmpty())
+		{
+			QMessageBox::warning(this, "GOG import", error);
+			return;
+		}
+		pick(found);
+	});
 	file->addAction("E&xit", QKeySequence::Quit, this, &QWidget::close);
 
 	auto *ed = menuBar()->addMenu("&Edit");
@@ -635,8 +696,43 @@ MainWindow::MainWindow()
 	ed->addAction("&Edit...", this, [this] { if (current() >= 0) edit(current()); });
 	ed->addAction("&Remove", QKeySequence::Delete, this, [this]
 	{
-		const int n = current();
-		if (n < 0 || QMessageBox::question(this, "Remove", "Remove selected entry?") != QMessageBox::Yes) return;
+		const int n = current(); if (n < 0) return;
+		const auto g = games()[n].toMap();
+		const QString gogid = g["gogid"].toString();
+		bool deleteFiles = false;
+
+		if (!gogid.isEmpty() && !gogInstalledPath(gogid).isEmpty())
+		{
+			const QString path = gogInstalledPath(gogid);
+			QMessageBox box(QMessageBox::Question, "Remove",
+				"Remove selected entry and delete its downloaded files?\n\n" + path,
+				QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel, this);
+			box.setDefaultButton(QMessageBox::Cancel);
+			const int answer = box.exec();
+			if (answer == QMessageBox::Cancel) return;
+			deleteFiles = answer == QMessageBox::Yes;
+		}
+		else if (QMessageBox::question(this, "Remove", "Remove selected entry?") != QMessageBox::Yes)
+		{
+			return;
+		}
+
+		if (deleteFiles)
+		{
+			QString error;
+			if (!gogUninstall(gogid, &error))
+			{
+				QMessageBox::warning(this, "Remove", error);
+				return;
+			}
+		}
+
+		const QString gameId = g["id"].toString();
+		for (const QString &kind : {"grid", "hero", "icons"})
+		{
+			QFile::remove(dataDir() + "/art/" + gameId + "_" + kind);
+		}
+
 		auto all = games(); all.removeAt(n); db["games"] = all;
 		changed();
 	});
@@ -665,6 +761,7 @@ MainWindow::MainWindow()
 	view->addAction("Zoom out", QKeySequence::ZoomOut, this, [this] { zoom->setValue(zoom->value() - 16); });
 	auto *tools = menuBar()->addMenu("&Tools");
 
+	tools->addAction("&GOG account...", this, [this] { gogAccountDialog(this); });
 	tools->addAction("Launch &Proton Manager", this, [this]
 	{
 		auto a = QProcess::splitCommand(db["global"].toMap()["protonmgr"].toString());
@@ -753,6 +850,16 @@ MainWindow::MainWindow()
 	split->restoreState(s.value("split").toByteArray());
 	list->header()->restoreState(s.value("header").toByteArray());
 	fillPlatforms();
+
+	for (const auto &v : games())
+	{
+		auto g = v.toMap();
+		if (!g["gogid"].toString().isEmpty()
+			&& !QFile::exists(dataDir() + "/art/" + g["id"].toString() + "_grid"))
+		{
+			fetchArt(g, false);
+		}
+	}
 }
 
 void MainWindow::closeEvent(QCloseEvent *e)
