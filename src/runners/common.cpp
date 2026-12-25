@@ -223,6 +223,11 @@ void Downloader::next()
 	cancelled = false;
 	paused = false;
 	output.clear();
+	if (logFile)
+	{
+		log.setFileName(logFile(id));
+		if (!log.open(QIODevice::WriteOnly | QIODevice::Append)) log.setFileName({});
+	}
 	if (changed) changed(id);
 
 	QString error;
@@ -239,27 +244,32 @@ void Downloader::next()
 	process->setChildProcessModifier([] { ::setpgid(0, 0); });
 #endif
 
-	connect(process, &QProcess::readyRead, this, [this]
-	{
-		const QByteArray chunk = process->readAll();
-		output = (output + chunk).right(4096);
-		static const QRegularExpression re("progress:\\s*([0-9]+(?:\\.[0-9]+)?)",
-			QRegularExpression::CaseInsensitiveOption);
-		auto m = re.globalMatch(QString::fromUtf8(chunk));
-		const int before = value;
-		while (m.hasNext()) value = qBound(0, int(m.next().captured(1).toDouble()), 100);
-		if (value != before && changed) changed(current);
-	});
+	connect(process, &QProcess::readyRead, this, [this] { drain(); });
 	connect(process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError e)
 	{
 		if (e == QProcess::FailedToStart) end(process->errorString());
 	});
 	connect(process, &QProcess::finished, this, [this](int code, QProcess::ExitStatus status)
 	{
+		drain();
 		const bool ok = status == QProcess::NormalExit && code == 0;
 		end(ok ? QString() : "Download failed:\n" + QString::fromUtf8(output).trimmed().right(600));
 	});
 	process->start(job.program, job.args);
+}
+
+void Downloader::drain()
+{
+	const QByteArray chunk = process->readAll();
+	if (chunk.isEmpty()) return;
+	if (log.isOpen()) { log.write(chunk); log.flush(); }
+	output = (output + chunk).right(4096);
+	static const QRegularExpression re("progress:\\s*([0-9]+(?:\\.[0-9]+)?)",
+		QRegularExpression::CaseInsensitiveOption);
+	auto m = re.globalMatch(QString::fromUtf8(chunk));
+	const int before = value;
+	while (m.hasNext()) value = qBound(0, int(m.next().captured(1).toDouble()), 100);
+	if (value != before && changed) changed(current);
 }
 
 void Downloader::end(const QString &error)
@@ -268,6 +278,12 @@ void Downloader::end(const QString &error)
 	const bool stopped = cancelled;
 	if (finish) finish(error.isEmpty() && !stopped);
 	finish = {};
+	if (log.isOpen())
+	{
+		const QString result = stopped ? QString("Cancelled") : error.isEmpty() ? QString("Finished") : error.section('\n', 0, 0).remove(QRegularExpression(":$"));
+		log.write("[qartridge] " + result.toUtf8() + "\n");
+		log.close();
+	}
 	if (process) process->deleteLater();
 	process = nullptr;
 	current.clear();
@@ -332,5 +348,6 @@ void Downloader::stopAll()
 	finish = {};
 	delete process;
 	process = nullptr;
+	log.close();
 	current.clear();
 }

@@ -1,0 +1,276 @@
+#include "plugin_registry.h"
+
+QStringList wines(); // wine.cpp
+
+static QString legendaryBin()
+{
+	const QString env = qEnvironmentVariable("LEGENDARY_BIN");
+	if (!env.isEmpty()) return env;
+
+	return findProgram("legendary",
+	{
+		"/usr/bin/legendary",
+		"/usr/local/bin/legendary",
+		QDir::homePath() + "/.local/bin/legendary",
+	});
+}
+
+static QString legendaryDir()
+{
+	QString dir = qEnvironmentVariable("LEGENDARY_CONFIG_PATH");
+	if (dir.isEmpty())
+	{
+		dir = qEnvironmentVariable("XDG_CONFIG_HOME", QDir::homePath() + "/.config") + "/legendary";
+	}
+	return dir;
+}
+
+static QJsonObject legendaryUser()
+{
+	return readJson(legendaryDir() + "/user.json");
+}
+
+static Command epic(const QMap<QString, QVariant> &o, QProcessEnvironment env)
+{
+	const QString id = o["epicid"].toString();
+	const QString bin = legendaryBin();
+	if (bin.isEmpty())
+	{
+		return {"sh", {"-c", "echo 'legendary not found in PATH' >&2; exit 1"}, env};
+	}
+
+	QStringList args{ "launch", id };
+
+#ifndef Q_OS_WIN
+	// Epic games on Linux are Windows builds
+	QStringList wrapper;
+	const PluginInfo *winePlugin = findPlugin("wine");
+	if (winePlugin && (!o["wine"].toString().isEmpty() || !findProgram("wine", {}).isEmpty()))
+	{
+		auto v = o;
+		v["target"] = "GAME";
+		v["args"] = QString();
+		auto [program, wineArgs, wineEnv, unused] = winePlugin->build(v, env);
+		wineArgs.removeLast();
+		wrapper = QStringList{program} + wineArgs;
+		env = wineEnv;
+	}
+	else
+	{
+		const QString umu = findProgram("umu-run", {QDir::homePath() + "/.local/bin/umu-run"});
+		if (umu.isEmpty())
+		{
+			return {"sh", {"-c", "echo 'Wine not found. Choose Wine / Proton for this game, or install umu-launcher.' >&2; exit 1"}, env};
+		}
+		wrapper = QStringList{umu};
+		const QString pfx = o["prefix"].toString();
+		if (!pfx.isEmpty()) env.insert("WINEPREFIX", pfx);
+		if (!env.contains("GAMEID")) env.insert("GAMEID", "umu-default");
+	}
+
+	for (QString &part : wrapper)
+	{
+		part = "'" + part.replace("'", "'\\''") + "'";
+	}
+	args << "--no-wine" << "--wrapper" << wrapper.join(' ');
+#endif
+
+	// no "--" here, so legendary options (--wine-prefix) works
+	args << QProcess::splitCommand(o["epicargs"].toString());
+	return {bin, args, env};
+}
+
+
+static QList<Field> epicFields()
+{
+	return
+	{
+		{"epicid", "Epic app name (from legendary list)", false, {}},
+		{"epicargs", "Extra legendary args", false, {}},
+#ifndef Q_OS_WIN
+		{"wine", "Wine / Proton", false, wines},
+		{"prefix", "Prefix"},
+#endif
+	};
+}
+
+
+static QString epicInstalledPath(const QVariantMap &g)
+{
+	const QJsonObject all = readJson(legendaryDir() + "/installed.json");
+	const QString path = all[g["epicid"].toString()].toObject()["install_path"].toString();
+	return !path.isEmpty() && QDir(path).exists() ? path : QString();
+}
+
+static InstallJob epicInstall(const QVariantMap &g, QString *error)
+{
+	const QString bin = legendaryBin();
+	if (bin.isEmpty())
+	{
+		*error = "legendary was not found.";
+		return {};
+	}
+	QStringList args{ "-y", "install", g["epicid"].toString(), "--skip-sdl", "--skip-dlcs" };
+	const QString dir = g["epicdir"].toString();
+	if (!dir.isEmpty()) args << "--base-path" << dir;
+	return {bin, args};
+}
+
+static bool epicUninstall(const QVariantMap &g, QString *error)
+{
+	const ProcResult r = runProcess(legendaryBin(), {"-y", "uninstall", g["epicid"].toString()}, 600000);
+	if (r.ok && epicInstalledPath(g).isEmpty()) return true;
+	*error = "legendary could not uninstall the game:\n" + QString::fromUtf8(r.err).right(600);
+	return false;
+}
+
+static QList<QVariantMap> importEpic(const PluginHost &, QString *error)
+{
+	QList<QVariantMap> out;
+	const QString bin = legendaryBin();
+	if (bin.isEmpty())
+	{
+		*error = "legendary was not found.";
+		return out;
+	}
+
+	const ProcResult result = runProcess(bin, {"list", "--json"});
+	const QByteArray raw = result.out;
+	if (!result.ok || raw.isEmpty())
+	{
+		*error = "legendary could not list your library:\n" + QString::fromUtf8(result.err).right(600);
+		return out;
+	}
+
+	QJsonParseError parseErr{};
+	const QJsonDocument doc = QJsonDocument::fromJson(raw, &parseErr);
+	if (parseErr.error != QJsonParseError::NoError || !doc.isArray()) {
+		qWarning() << "importEpic: failed to parse JSON array:" << parseErr.errorString();
+		return out;
+	}
+
+	for (const QJsonValue &val : doc.array())
+	{
+		if (!val.isObject()) continue;
+		const QJsonObject obj = val.toObject();
+
+		const QString app = obj.value("app_name").toString();
+		if (app.isEmpty()) continue;
+
+		QString title = obj.value("app_title").toString();
+		if (title.isEmpty()) title = obj.value("title").toString();
+		if (title.isEmpty()) title = app;
+
+		out << QVariantMap{
+			{"title", title},
+			{"runner", "epic"},
+			{"platform", "Epic Games"},
+			{"epicid", app},
+		};
+	}
+	return out;
+}
+
+static bool epicLogin(QWidget *parent)
+{
+	QDialog d(parent);
+	d.setWindowTitle("Epic Games login (legendary)");
+
+	auto *l = new QVBoxLayout(&d);
+	auto *info = new QLabel(
+		"legendary will print a URL. Open it in your browser, log in to Epic, "
+		"then copy the authorization code Epic gives you and paste it below.");
+	info->setWordWrap(true);
+
+	auto *urlBox = new QPlainTextEdit;
+	urlBox->setReadOnly(true);
+	urlBox->setPlaceholderText("Waiting for legendary auth...");
+
+	auto *code = new QLineEdit;
+	code->setPlaceholderText("Paste authorization code here");
+
+	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+	l->addWidget(info);
+	l->addWidget(urlBox);
+	l->addWidget(new QLabel("Authorization code:"));
+	l->addWidget(code);
+	l->addWidget(buttons);
+
+	const QString bin = legendaryBin();
+	if (bin.isEmpty())
+	{
+		urlBox->setPlainText("Error: legendary binary not found in PATH or fallback locations.");
+		buttons->button(QDialogButtonBox::Ok)->setEnabled(false);
+		d.resize(560, 240);
+		d.exec();
+		return false;
+	}
+
+	QProcess *p = new QProcess(&d);
+	p->setProcessChannelMode(QProcess::MergedChannels);
+
+	QObject::connect(p, &QProcess::readyRead, &d, [=]
+	{
+		const QString text = QString::fromUtf8(p->readAll());
+		if (!text.trimmed().isEmpty())
+		{
+			urlBox->appendPlainText(text.trimmed());
+		}
+	});
+
+	p->start(bin, {"auth"});
+
+	QObject::connect(buttons, &QDialogButtonBox::accepted, &d, [&d, p, code, urlBox]
+	{
+		const QByteArray authCode = code->text().trimmed().toUtf8();
+		if (authCode.isEmpty()) return;
+
+		if (p->state() == QProcess::Running)
+		{
+			p->write(authCode + "\n");
+			p->closeWriteChannel();
+			p->waitForFinished(30000);
+		}
+
+		if (p->state() == QProcess::NotRunning && p->exitStatus() == QProcess::NormalExit
+			&& p->exitCode() == 0)
+		{
+			d.accept();
+		}
+		else
+		{
+			urlBox->appendPlainText(QStringLiteral("Auth exited with code %1.").arg(p->exitCode()));
+		}
+	});
+
+	QObject::connect(buttons, &QDialogButtonBox::rejected, &d, [&d, p]
+	{
+		if (p->state() != QProcess::NotRunning)
+		{
+			p->kill();
+			p->waitForFinished(2000);
+		}
+		d.reject();
+	});
+
+	d.resize(560, 400);
+	return d.exec() == QDialog::Accepted;
+}
+
+REGISTER_PLUGIN(epic,
+	.id = "epic",
+	.name = "Epic Games (legendary)",
+	.fields = epicFields(),
+	.build = epic,
+	.settings = {{"epicdir", "Games folder (empty = legendary default)"}},
+	.idKey = "epicid",
+	.importer = importEpic,
+	.auth = {
+		.signedIn = [] { return !legendaryUser().isEmpty(); },
+		.user = [] { return legendaryUser()["displayName"].toString(); },
+		.login = epicLogin,
+		.logout = [] { runProcess(legendaryBin(), {"auth", "--delete"}, 30000); },
+	},
+	.install = epicInstall,
+	.installedPath = epicInstalledPath,
+	.uninstall = epicUninstall)

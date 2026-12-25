@@ -48,6 +48,7 @@ public:
 	std::function<void(const QString &id)> changed; // queued, started or new percentage
 	// error is empty on success and when cancelled
 	std::function<void(const QString &id, const QString &error, bool cancelled)> done;
+	std::function<QString(const QString &id)> logFile; // where a job's output goes, optional
 
 	using QObject::QObject;
 	~Downloader() override { stopAll(); }
@@ -67,6 +68,7 @@ public:
 
 private:
 	void next();
+	void drain(); // read pending output of the running job
 	void end(const QString &error);
 	void interrupt(QProcess *p);
 
@@ -74,6 +76,7 @@ private:
 	QString current;
 	QProcess *process = nullptr;
 	QByteArray output;
+	QFile log;
 	std::function<void(bool)> finish;
 	int value = 0;
 	bool cancelled = false;
