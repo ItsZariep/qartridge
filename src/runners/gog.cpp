@@ -3,6 +3,8 @@
 
 #include <memory>
 
+QStringList wines(); // wine.cpp
+
 namespace
 {
 constexpr auto clientId = "46899977096215655";
@@ -842,37 +844,57 @@ Command gogLaunch(const QVariantMap &o, QProcessEnvironment env)
 		return {{}, {}, env, QObject::tr("Could not launch the GOG game. Check that gogdl is available.")};
 	}
 
-	QStringList args{"launch", installed.path, id, "--platform", installed.platform.isEmpty() ? "windows" : installed.platform};
-	QProcessEnvironment e = env;
+	const QString platform = installed.platform.isEmpty() ? "windows" : installed.platform;
+	QStringList args{"--auth-config-path", gogdlAuthFile(), "launch", installed.path, id, "--platform", platform};
 #ifndef Q_OS_WIN
-	if (installed.platform == "windows")
+	if (platform == "windows")
 	{
 		const WineInfo w = findWine(o["wine"].toString());
-		if (!w.bin.isEmpty())
+		QString prefix = o["prefix"].toString();
+		QStringList wrapper;
+		const PluginInfo *winePlugin = findPlugin("wine");
+		if (winePlugin && !w.bin.isEmpty())
 		{
-			// ProtonFixes derives the game id from STEAM_COMPAT_DATA_PATH, so use
-			// a per-game prefix folder that contains the numeric GOG id.
-			const QString prefix = QDir(w.prefixDir).filePath(id);
+			if (prefix.isEmpty()) prefix = QDir(w.prefixDir).filePath(id);
 			QDir().mkpath(prefix);
-			if (w.proton)
+			auto v = o;
+			v["wine"] = w.bin;
+			v["prefix"] = prefix;
+			v["target"] = "GAME"; // placeholder, gogdl supplies the executable
+			v["args"] = QString();
+			auto [program, wineArgs, wineEnv, unused] = winePlugin->build(v, env);
+			wineArgs.removeLast();
+			wrapper = QStringList{program} + wineArgs;
+			env = wineEnv;
+			if (QFileInfo(w.bin).fileName() == "proton")
 			{
-				args << "--no-wine" << "--wrapper" << ("\"" + w.bin + "\" waitforexitandrun");
-				e.insert("STEAM_COMPAT_DATA_PATH", prefix);
-				e.insert("STEAM_COMPAT_CLIENT_INSTALL_PATH", w.steamPath);
-				e.insert("STEAM_COMPAT_APP_ID", "0");
-				e.insert("SteamAppId", "0");
-				e.insert("SteamGameId", "heroic-" + id);
-				e.insert("WINEPREFIX", prefix);
-				e.insert("PROTONPATH", QFileInfo(w.bin).absolutePath());
-			}
-			else
-			{
-				args << "--wine" << w.bin << "--wine-prefix" << prefix;
+				env.insert("STEAM_COMPAT_CLIENT_INSTALL_PATH", w.steamPath);
+				env.insert("STEAM_COMPAT_APP_ID", "0");
+				env.insert("SteamAppId", "0");
+				env.insert("SteamGameId", "heroic-" + id);
 			}
 		}
+		else
+		{
+			const QString umu = findProgram("umu-run", {QDir::homePath() + "/.local/bin/umu-run"});
+			if (umu.isEmpty())
+			{
+				return {{}, {}, env, QObject::tr("Wine not found. Choose Wine / Proton for this game, or install umu-launcher.")};
+			}
+			wrapper = QStringList{umu};
+			if (!prefix.isEmpty()) env.insert("WINEPREFIX", prefix);
+			if (!env.contains("GAMEID")) env.insert("GAMEID", "umu-default");
+		}
+
+
+		for (QString &part : wrapper)
+		{
+			part = "'" + part.replace("'", "'\\''") + "'";
+		}
+		args << "--no-wine" << "--wrapper" << wrapper.join(' ');
 	}
 #endif
-	return {gogdl, args, e};
+	return {gogdl, args, env};
 }
 
 QString gogInstalledPath(const QString &id)
@@ -923,6 +945,9 @@ bool gogUninstall(const QString &id, QString *error)
 
 REGISTER_PLUGIN(gog,
 	.id = "gog", .name = "GOG",
+#ifndef Q_OS_WIN
+	.fields = {{"wine", "Wine / Proton", false, wines}, {"prefix", "Prefix"}},
+#endif
 	.build = gogLaunch,
 	.settings = {{"gogdir", "Games folder (empty = automatic)"}, {"gogdl", "gogdl binary (empty = automatic)"}},
 	.runner = false,
