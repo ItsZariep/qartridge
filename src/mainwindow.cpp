@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "logs.h"
 
 #include <QPainter>
 #include <QPen>
@@ -505,16 +506,27 @@ void MainWindow::launch()
 	const QString dir = managed ? QString() : QFileInfo(g["target"].toString()).absolutePath();
 	const QString post = o["post"].toString();
 
-	step(o["pre"].toString(), c.env, [=]
+	const QString log = Logs::create(g["title"].toString());
+	Logs::write(log, "Launching: " + (QStringList{c.program} + c.args).join(' '));
+
+	step(o["pre"].toString(), c.env, log, [=]
 	{
 		auto *p = new QProcess(this);
 		p->setProcessEnvironment(c.env); p->setWorkingDirectory(dir);
-		p->setProcessChannelMode(QProcess::ForwardedChannels);
-		auto done = [=] { p->deleteLater(); step(post, c.env, [] {}); };
-		connect(p, &QProcess::finished, this, done);
+		p->setProcessChannelMode(QProcess::MergedChannels);
+		p->setStandardOutputFile(log, QIODevice::Append);
+
+		auto done = [=] { p->deleteLater(); step(post, c.env, log, [] {}); };
+		connect(p, &QProcess::finished, this, [=](int code, QProcess::ExitStatus status)
+		{
+			Logs::write(log, status == QProcess::NormalExit
+				? "Exited with code " + QString::number(code) : QString("The process crashed or was killed"));
+			done();
+		});
 		connect(p, &QProcess::errorOccurred, this, [=](QProcess::ProcessError err)
 		{
 			if (err != QProcess::FailedToStart) return;
+			Logs::write(log, "Failed to start: " + p->errorString());
 			QMessageBox::warning(this, "Launch failed", p->errorString());
 			done();
 		});
@@ -522,11 +534,15 @@ void MainWindow::launch()
 	});
 }
 
-void MainWindow::step(const QString &cmd, const QProcessEnvironment &env, std::function<void()> next)
+void MainWindow::step(const QString &cmd, const QProcessEnvironment &env, const QString &log,
+	std::function<void()> next)
 {
 	if (cmd.isEmpty()) return next();
 	auto *p = new QProcess(this);
 	p->setProcessEnvironment(env);
+	p->setProcessChannelMode(QProcess::MergedChannels);
+	p->setStandardOutputFile(log, QIODevice::Append);
+	Logs::write(log, "Running: " + cmd);
 	connect(p, &QProcess::finished, this, [=] { p->deleteLater(); next(); });
 
 #ifdef Q_OS_WIN
@@ -934,6 +950,7 @@ MainWindow::MainWindow()
 		}
 		return QVariantMap();
 	};
+	downloads->logFile = [title](const QString &id) { return Logs::create(title(id)["title"].toString() + " (download)"); };
 	downloads->changed = [this, title](const QString &id)
 	{
 		refreshItem(id);
@@ -1088,6 +1105,7 @@ MainWindow::MainWindow()
 	});
 
 	tools->addAction("Download &manager...", this, [this] { showDownloads(); });
+	tools->addAction("Show &logs...", QKeySequence("Ctrl+L"), this, [this] { Logs::show(this); });
 
 	auto *help = menuBar()->addMenu("&Help");
 	auto *about = help->addAction("&About", this, [this] { showAbout(); });

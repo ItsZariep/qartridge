@@ -48,7 +48,8 @@ struct MainWindow : QMainWindow
 	void recordDownload(const QString &id, const QString &title, const QString &status, const QString &error);
 
 	void launch();
-	void step(const QString &cmd, const QProcessEnvironment &env, std::function<void()> next);
+	void step(const QString &cmd, const QProcessEnvironment &env, const QString &log,
+		std::function<void()> next);
 
 	void edit(int n);
 
