@@ -5,7 +5,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 
-find_package(Qt6 REQUIRED COMPONENTS Widgets Network)
+find_package(Qt6 REQUIRED COMPONENTS Widgets Network LinguistTools)
 
 file(GLOB RUNNER_SOURCES CONFIGURE_DEPENDS
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/runners/*.cpp"
@@ -17,6 +17,11 @@ add_executable(qartridge
 	src/mainwindow.cpp
 	src/sgdb.cpp
 	${RUNNER_SOURCES}
+)
+
+qt_add_translations(qartridge
+	TS_FILES
+		i18n/qartridge_es.ts
 )
 
 target_include_directories(qartridge PRIVATE src)

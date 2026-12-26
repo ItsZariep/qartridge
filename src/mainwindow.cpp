@@ -1,11 +1,17 @@
 #include "mainwindow.h"
 #include "logs.h"
 
+#include <QCoreApplication>
 #include <QPainter>
 #include <QPen>
 
-static const QList<Field> common{{"env", "Environment (KEY=VALUE)", true}, {"pre", "Pre-run command"},
-	{"post", "Post-run command"}, {"override", "Command override (%command%)"}};
+static QList<Field> commonFields()
+{
+	return {{"env", QT_TRANSLATE_NOOP("QObject", "Environment (KEY=VALUE)"), true},
+		{"pre", QT_TRANSLATE_NOOP("QObject", "Pre-run command")},
+		{"post", QT_TRANSLATE_NOOP("QObject", "Post-run command")},
+		{"override", QT_TRANSLATE_NOOP("QObject", "Command override (%command%)")}};
+}
 
 static QIcon namedIcon(const QString &s)
 {
@@ -45,19 +51,19 @@ struct Form : QWidget
 			if (f.multi)
 			{
 				auto *w = new QPlainTextEdit(s);
-				l->addRow(f.label, w); get[f.key] = [w] { return w->toPlainText(); };
+				l->addRow(QObject::tr(f.label.toUtf8().constData()), w); get[f.key] = [w] { return w->toPlainText(); };
 			}
 			else if (f.choices)
 			{
 				auto *w = new QComboBox; w->setEditable(true);
 				for (auto &c : f.choices()) w->addItem(namedIcon(c), c);
 				w->setCurrentText(s);
-				l->addRow(f.label, w); get[f.key] = [w] { return w->currentText(); };
+				l->addRow(QObject::tr(f.label.toUtf8().constData()), w); get[f.key] = [w] { return w->currentText(); };
 			}
 			else
 			{
 				auto *w = new QLineEdit(s);
-				l->addRow(f.label, w); get[f.key] = [w] { return w->text(); };
+				l->addRow(QObject::tr(f.label.toUtf8().constData()), w); get[f.key] = [w] { return w->text(); };
 			}
 		}
 	}
@@ -90,14 +96,16 @@ static QWidget *artPage(const QString &id, QMap<QString, QByteArray> &pending)
 {
 	auto *page = new QWidget; auto *grid = new QGridLayout(page);
 	int row = 0;
-	for (auto &k : {QPair<QString, QString>{"grid", "Grid"}, {"hero", "Hero"}, {"icons", "Icon"}})
+	const auto kinds = {QPair<QString, const char *>{"grid", QT_TRANSLATE_NOOP("QObject", "Grid")},
+		{"hero", QT_TRANSLATE_NOOP("QObject", "Hero")}, {"icons", QT_TRANSLATE_NOOP("QObject", "Icon")}};
+	for (auto &k : kinds)
 	{
 		const QString key = k.first;
 		auto *preview = new QPushButton; preview->setAutoDefault(false);
 		preview->setFixedSize(220, 100); preview->setCursor(Qt::PointingHandCursor);
-		preview->setToolTip("Click to change");
+		preview->setToolTip(QObject::tr("Click to change"));
 		auto *menu = new QMenu(preview); preview->setMenu(menu);
-		grid->addWidget(new QLabel(k.second), row, 0); grid->addWidget(preview, row++, 1);
+		grid->addWidget(new QLabel(QObject::tr(k.second)), row, 0); grid->addWidget(preview, row++, 1);
 
 		auto image = [=, &pending]
 		{
@@ -110,18 +118,18 @@ static QWidget *artPage(const QString &id, QMap<QString, QByteArray> &pending)
 		{
 			const QPixmap pm = image();
 			preview->setIcon(QIcon(pm)); preview->setIconSize({180, 84});
-			preview->setText(pm.isNull() ? "No image" : "");
+			preview->setText(pm.isNull() ? QObject::tr("No image") : QString());
 		};
-		menu->addAction("From file...", page, [=, &pending]
+		menu->addAction(QObject::tr("From file..."), page, [=, &pending]
 		{
-			QFile f(QFileDialog::getOpenFileName(page, "Image", {}, "Images (*.png *.jpg *.jpeg *.webp *.ico *.bmp)"));
+			QFile f(QFileDialog::getOpenFileName(page, QObject::tr("Image"), {}, QObject::tr("Images (*.png *.jpg *.jpeg *.webp *.ico *.bmp)")));
 			if (!f.open(QIODevice::ReadOnly)) return;
 			const QByteArray data = f.readAll();
 			if (QPixmap pm; pm.loadFromData(data)) pending[key] = data;
-			else QMessageBox::warning(page, "Image", "That image could not be read.");
+			else QMessageBox::warning(page, QObject::tr("Image"), QObject::tr("That image could not be read."));
 			refresh();
 		});
-		menu->addAction("Paste", page, [=, &pending]
+		menu->addAction(QObject::tr("Paste"), page, [=, &pending]
 		{
 			const QImage img = QApplication::clipboard()->image();
 			if (img.isNull()) return;
@@ -130,8 +138,8 @@ static QWidget *artPage(const QString &id, QMap<QString, QByteArray> &pending)
 			refresh();
 		});
 
-		auto *copy = menu->addAction("Copy", page, [=] { QApplication::clipboard()->setPixmap(image()); });
-		auto *remove = menu->addAction("Remove", page, [=, &pending] { pending[key] = QByteArray(); refresh(); });
+		auto *copy = menu->addAction(QObject::tr("Copy"), page, [=] { QApplication::clipboard()->setPixmap(image()); });
+		auto *remove = menu->addAction(QObject::tr("Remove"), page, [=, &pending] { pending[key] = QByteArray(); refresh(); });
 		QObject::connect(menu, &QMenu::aboutToShow, page, [=] {
 			const bool has = !image().isNull(); copy->setEnabled(has); remove->setEnabled(has); });
 		refresh();
@@ -215,7 +223,7 @@ void MainWindow::fillPlatforms()
 			icon = QIcon::fromTheme(n.isEmpty() ? "folder-games" : "applications-games",
 				style()->standardIcon(QStyle::SP_DirIcon));
 		}
-		auto *i = new QListWidgetItem(icon, n.isEmpty() ? "All games" : n, platforms);
+		auto *i = new QListWidgetItem(icon, n.isEmpty() ? tr("All games") : n, platforms);
 		i->setData(Qt::UserRole, n); i->setToolTip(i->text());
 		if (n == sel) platforms->setCurrentItem(i);
 	}
@@ -248,7 +256,7 @@ void MainWindow::compact()
 void MainWindow::fill()
 {
 	const QString p = platforms->currentItem() ? platforms->currentItem()->data(Qt::UserRole).toString() : "";
-	model.clear(); model.setHorizontalHeaderLabels({"Title", "Platform", "Runner"});
+	model.clear(); model.setHorizontalHeaderLabels({tr("Title"), tr("Platform"), tr("Runner")});
 	const auto all = games();
 
 	if (sgdb) sgdb->setMode(mode);
@@ -258,7 +266,7 @@ void MainWindow::fill()
 		auto g = all[n].toMap();
 		if (!p.isEmpty() && g["platform"] != p) continue;
 		auto *t = new QStandardItem(itemIcon(g), g["title"].toString());
-		if (needsInstall(g)) t->setToolTip("Not installed");
+		if (needsInstall(g)) t->setToolTip(tr("Not installed"));
 
 		t->setData(n); t->setData(g["id"], Qt::UserRole + 2);
 		model.appendRow({t, new QStandardItem(g["platform"].toString()), new QStandardItem(g["runner"].toString())});
@@ -322,7 +330,7 @@ void MainWindow::refreshItem(const QString &id)
 		const auto g = games()[item->data().toInt()].toMap();
 		item->setIcon(itemIcon(g));
 		item->setData(QVariant(), Qt::UserRole + 3); // drop any icon saved by the artwork loader
-		item->setToolTip(downloads->contains(id) ? "Downloading" : needsInstall(g) ? "Not installed" : "");
+		item->setToolTip(downloads->contains(id) ? tr("Downloading") : needsInstall(g) ? tr("Not installed") : QString());
 	}
 }
 
@@ -367,8 +375,8 @@ void MainWindow::updateDownloads()
 	{
 		const QString percent = QString::number(downloads->percent(id)) + "%";
 		row(id, titles.value(id), downloads->isPaused(id)
-			? (downloads->isRunning(id) ? "Paused at " + percent : QString("Paused"))
-			: downloads->isRunning(id) ? "Downloading " + percent : QString("Queued"), {});
+			? (downloads->isRunning(id) ? tr("Paused at %1%").arg(downloads->percent(id)) : tr("Paused"))
+			: downloads->isRunning(id) ? tr("Downloading %1%").arg(downloads->percent(id)) : tr("Queued"), {});
 	}
 	for (const auto &v : db["downloads"].toList())
 	{
@@ -389,19 +397,19 @@ void MainWindow::showDownloads()
 	{
 		// not modal, so the library stays usable while it is open
 		downloadDialog = new QDialog(this);
-		downloadDialog->setWindowTitle("Download manager");
+		downloadDialog->setWindowTitle(tr("Download manager"));
 		auto *l = new QVBoxLayout(downloadDialog);
 		downloadList = new QTreeWidget;
-		downloadList->setHeaderLabels({"Title", "Status"});
+		downloadList->setHeaderLabels({tr("Title"), tr("Status")});
 		downloadList->setRootIsDecorated(false);
 		downloadList->header()->setStretchLastSection(false);
 		downloadList->header()->setSectionResizeMode(0, QHeaderView::Stretch);
 		downloadList->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
 
 		auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close);
-		auto *pause = buttons->addButton("Pause", QDialogButtonBox::ActionRole);
-		auto *cancel = buttons->addButton("Cancel", QDialogButtonBox::ActionRole);
-		auto *clean = buttons->addButton("Clean completed", QDialogButtonBox::ActionRole);
+		auto *pause = buttons->addButton(tr("Pause"), QDialogButtonBox::ActionRole);
+		auto *cancel = buttons->addButton(tr("Cancel"), QDialogButtonBox::ActionRole);
+		auto *clean = buttons->addButton(tr("Clean completed"), QDialogButtonBox::ActionRole);
 		for (auto *b : buttons->buttons()) static_cast<QPushButton *>(b)->setAutoDefault(false);
 		l->addWidget(downloadList); l->addWidget(buttons);
 
@@ -413,7 +421,7 @@ void MainWindow::showDownloads()
 		downloadButtons = [this, selected, pause, cancel, clean]
 		{
 			const QString id = selected();
-			pause->setText(downloads->isPaused(id) ? "Resume" : "Pause");
+			pause->setText(downloads->isPaused(id) ? tr("Resume") : tr("Pause"));
 			pause->setEnabled(downloads->canPause(id));
 			cancel->setEnabled(downloads->contains(id));
 			clean->setEnabled(!db["downloads"].toList().isEmpty());
@@ -447,7 +455,7 @@ void MainWindow::launch()
 	const auto g = games()[n].toMap();
 	if (downloads->contains(g["id"].toString()))
 	{
-		statusBar()->showMessage(g["title"].toString() + " is still downloading", 5000);
+		statusBar()->showMessage(tr("%1 is still downloading").arg(g["title"].toString()), 5000);
 		return;
 	}
 	if (needsInstall(g)) return install(g);
@@ -476,17 +484,17 @@ void MainWindow::launch()
 
 	if (!plugin || !plugin->build)
 	{
-		return fail("Launch failed", "No plugin can launch this entry.");
+		return fail(tr("Launch failed"), tr("No plugin can launch this entry."));
 	}
 	if (!pluginEnabled(*plugin))
 	{
-		return fail("Launch failed", plugin->name + " is disabled. Enable it under Preferences > Plugins.");
+		return fail(tr("Launch failed"), tr("%1 is disabled. Enable it under Preferences > Plugins.").arg(QObject::tr(plugin->name.toUtf8().constData())));
 	}
 
 	Command c = plugin->build(o, e);
 	if (c.program.isEmpty())
 	{
-		return fail(plugin->name, c.error.isEmpty() ? "Nothing to run. Set an executable for this entry." : c.error);
+		return fail(QObject::tr(plugin->name.toUtf8().constData()), c.error.isEmpty() ? tr("Nothing to run. Set an executable for this entry.") : c.error);
 	}
 
 	const bool managed = source && source->managed;
@@ -527,7 +535,7 @@ void MainWindow::launch()
 		{
 			if (err != QProcess::FailedToStart) return;
 			Logs::write(log, "Failed to start: " + p->errorString());
-			QMessageBox::warning(this, "Launch failed", p->errorString());
+			QMessageBox::warning(this, tr("Launch failed"), p->errorString());
 			done();
 		});
 		p->start(c.program, c.args);
@@ -556,7 +564,7 @@ void MainWindow::edit(int n)
 {
 	auto all = games();
 	QVariantMap g = n < 0 ? QVariantMap{{"runner", "native"}} : all[n].toMap();
-	QDialog d(this); d.setWindowTitle("Game properties");
+	QDialog d(this); d.setWindowTitle(tr("Game properties"));
 	auto *tabs = new QTabWidget; auto *page = new QWidget; auto *l = new QFormLayout(page);
 	auto *title = new QLineEdit(g["title"].toString()), *plat = new QLineEdit(g["platform"].toString()),
 		*target = new QLineEdit(g["target"].toString());
@@ -567,28 +575,29 @@ void MainWindow::edit(int n)
 		// keep a disabled runner listed for entries that already use it
 		const bool used = g["runner"] == r.id;
 		if (!r.runner || (!pluginEnabled(r) && !used)) continue;
-		runner->addItem(pluginEnabled(r) ? r.name : r.name + " (disabled)", r.id);
+		runner->addItem(pluginEnabled(r) ? QObject::tr(r.name.toUtf8().constData()) : QObject::tr("%1 (disabled)").arg(QObject::tr(r.name.toUtf8().constData())), r.id);
 		forms << new Form(r.fields, g); stack->addWidget(forms.last());
 	}
 
 	connect(runner, &QComboBox::currentIndexChanged, stack, &QStackedWidget::setCurrentIndex);
 	runner->setCurrentIndex(qMax(0, runner->findData(g["runner"]))); stack->setCurrentIndex(runner->currentIndex());
-	auto *browse = new QPushButton("Browse...");
+	auto *browse = new QPushButton(tr("Browse..."));
 
 	connect(browse, &QPushButton::clicked, &d, [&]
 	{
 		if (auto f = QFileDialog::getOpenFileName(&d); !f.isEmpty()) target->setText(f);
 	});
 
-	l->addRow("Title", title); l->addRow("Platform", plat); l->addRow("Runner", runner);
-	l->addRow("Executable / ROM", target); l->addRow("", browse);
+	l->addRow(tr("Title"), title); l->addRow(tr("Platform"), plat); l->addRow(tr("Runner"), runner);
+	l->addRow(tr("Executable / ROM"), target); l->addRow(QString(), browse);
 
 	const PluginInfo *source = sourcePlugin(g);
+	const QList<Field> common = commonFields();
 	auto *opts = new Form(source && source->managed ? common.mid(0, 3) : common, g);
-	tabs->addTab(page, "Game"); tabs->addTab(stack, "Runner"); tabs->addTab(opts, "Launch");
+	tabs->addTab(page, tr("Game")); tabs->addTab(stack, tr("Runner")); tabs->addTab(opts, tr("Launch"));
 	QMap<QString, QByteArray> art;
 
-	tabs->addTab(artPage(g["id"].toString(), art), "Artwork");
+	tabs->addTab(artPage(g["id"].toString(), art), tr("Artwork"));
 	if (!run(d, tabs, "dlg/game") || title->text().isEmpty()) return;
 
 	g["title"] = title->text();
@@ -622,7 +631,7 @@ void MainWindow::edit(int n)
 			QSaveFile out(path);
 			if (!out.open(QIODevice::WriteOnly) || out.write(i.value()) < 0 || !out.commit())
 			{
-				QMessageBox::warning(this, "Artwork", "Could not save " + path);
+				QMessageBox::warning(this, tr("Artwork"), tr("Could not save %1").arg(path));
 			}
 		}
 	}
@@ -637,7 +646,7 @@ void MainWindow::prefs(const QString &platform, const QString &plugin)
 
 	QVariantMap v = global ? db["global"].toMap() : pm["defaults"].toMap();
 	if (global) v["panelicons"] = QSettings().value("panelIcons", 16).toString();
-	QDialog d(this); d.setWindowTitle(global ? "Preferences" : platform + " preferences");
+	QDialog d(this); d.setWindowTitle(global ? tr("Preferences") : tr("%1 preferences").arg(platform));
 
 	auto *tabs = new QTabWidget; QList<Form *> forms;
 	auto page = [&](const QString &name, const QList<Field> &f, const QVariantMap &val)
@@ -646,10 +655,10 @@ void MainWindow::prefs(const QString &platform, const QString &plugin)
 	};
 
 	Form *general = global
-		? page("General", {{"sgdb", "SteamGridDB API key"}, {"panelicons", "Icon-only panel below (px)"}}, v)
-		: page("Appearance", {{"icon", "Icon (theme name or file)", false, themeIcons}}, pm);
+		? page(tr("General"), {{"sgdb", QT_TRANSLATE_NOOP("QObject", "SteamGridDB API key")}, {"panelicons", QT_TRANSLATE_NOOP("QObject", "Icon-only panel below (px)")}}, v)
+		: page(tr("Appearance"), {{"icon", QT_TRANSLATE_NOOP("QObject", "Icon (theme name or file)"), false, themeIcons}}, pm);
 
-	page("Launch defaults", common, v);
+	page(tr("Launch defaults"), commonFields(), v);
 
 	QListWidget *toggles = nullptr;
 	if (global)
@@ -658,11 +667,11 @@ void MainWindow::prefs(const QString &platform, const QString &plugin)
 		for (auto &r : registry())
 		{
 			if (r.required) continue;
-			auto *i = new QListWidgetItem(r.name, toggles);
+			auto *i = new QListWidgetItem(QObject::tr(r.name.toUtf8().constData()), toggles);
 			i->setData(Qt::UserRole, r.id);
 			i->setCheckState(pluginEnabled(r) ? Qt::Checked : Qt::Unchecked);
 		}
-		tabs->addTab(toggles, "Plugins");
+		tabs->addTab(toggles, tr("Plugins"));
 
 		for (auto &r : registry())
 		{
@@ -673,7 +682,7 @@ void MainWindow::prefs(const QString &platform, const QString &plugin)
 			if (r.auth.login) l->addWidget(accountPanel(r.auth));
 			forms << new Form(fields, v); l->addWidget(forms.last());
 			l->addStretch();
-			const int index = tabs->addTab(w, r.name);
+			const int index = tabs->addTab(w, QObject::tr(r.name.toUtf8().constData()));
 			if (r.id == plugin) tabs->setCurrentIndex(index);
 		}
 	}
@@ -771,27 +780,27 @@ void MainWindow::pick(const QList<QVariantMap> &found)
 {
 	if (found.isEmpty())
 	{
-		QMessageBox::information(this, "Import", "No games found.");
+		QMessageBox::information(this, tr("Import"), tr("No games found."));
 		return;
 	}
 
-	QDialog d(this); d.setWindowTitle("Import games");
+	QDialog d(this); d.setWindowTitle(tr("Import games"));
 	auto *l = new QVBoxLayout(&d);
-	auto *search = new QLineEdit; search->setPlaceholderText("Search..."); search->setClearButtonEnabled(true);
+	auto *search = new QLineEdit; search->setPlaceholderText(tr("Search...")); search->setClearButtonEnabled(true);
 	auto *items = new QListWidget;
 
 	for (int n = 0; n < found.size(); ++n)
 	{
 		const bool have = imported(found[n]);
 		auto *i = new QListWidgetItem(found[n]["title"].toString() + "  [" + found[n]["platform"].toString() + "]"
-			+ (have ? "  \u2713 already imported" : ""), items);
+			+ (have ? tr("  ✓ already imported") : ""), items);
 		i->setData(Qt::UserRole, n); i->setData(Qt::UserRole + 1, have);
 		i->setCheckState(Qt::Unchecked);
 	}
 
-	auto *all = new QPushButton("Select all"); all->setAutoDefault(false);
+	auto *all = new QPushButton(tr("Select all")); all->setAutoDefault(false);
 	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
-	buttons->button(QDialogButtonBox::Ok)->setText("Import");
+	buttons->button(QDialogButtonBox::Ok)->setText(tr("Import"));
 	buttons->addButton(all, QDialogButtonBox::ActionRole);
 	l->addWidget(search); l->addWidget(items); l->addWidget(buttons);
 
@@ -867,7 +876,7 @@ void MainWindow::importFrom(const PluginInfo &p)
 	const auto found = p.importer(host(), &error);
 	if (!error.isEmpty())
 	{
-		QMessageBox::warning(this, p.name + " import", error);
+		QMessageBox::warning(this, QObject::tr(p.name.toUtf8().constData()) + " - " + tr("Import"), error);
 		return;
 	}
 	pick(found);
@@ -899,12 +908,12 @@ void MainWindow::buildPluginMenus()
 
 		if (p.importer)
 		{
-			connect(insert(MenuId::Import, "From " + p.name), &QAction::triggered, this,
+			connect(insert(MenuId::Import, tr("From %1").arg(QObject::tr(p.name.toUtf8().constData()))), &QAction::triggered, this,
 				[this, info] { importFrom(*info); });
 		}
 		for (const MenuAction &m : p.actions)
 		{
-			QAction *a = insert(m.menu, m.text);
+			QAction *a = insert(m.menu, QObject::tr(m.text.toUtf8().constData()));
 			connect(a, &QAction::triggered, this, [this, run = m.run, selected] { run(host(), selected()); });
 			if (m.visible)
 			{
@@ -956,10 +965,10 @@ MainWindow::MainWindow()
 		refreshItem(id);
 		updateDownloads();
 		const QString name = title(id)["title"].toString();
-		if (downloads->isPaused(id)) statusBar()->showMessage("Paused: " + name, 5000);
+		if (downloads->isPaused(id)) statusBar()->showMessage(tr("Paused: %1").arg(name), 5000);
 		else if (downloads->isRunning(id))
 		{
-			statusBar()->showMessage(QString("Downloading %1: %2%").arg(name).arg(downloads->percent(id)));
+			statusBar()->showMessage(tr("Downloading %1: %2%").arg(name).arg(downloads->percent(id)));
 		}
 	};
 	downloads->done = [this, title](const QString &id, const QString &error, bool cancelled)
@@ -970,10 +979,10 @@ MainWindow::MainWindow()
 		QString problem = error;
 
 		// fix: tool exit success without actually installing
-		if (problem.isEmpty() && !cancelled && needsInstall(g)) problem = "The game was not installed.";
-		statusBar()->showMessage(cancelled ? "Download cancelled: " + name
-			: problem.isEmpty() ? name + " installed" : "Download failed: " + name, 8000);
-		recordDownload(id, name, cancelled ? "Cancelled" : problem.isEmpty() ? "Completed" : "Failed", problem);
+		if (problem.isEmpty() && !cancelled && needsInstall(g)) problem = tr("The game was not installed.");
+		statusBar()->showMessage(cancelled ? tr("Download cancelled: %1").arg(name)
+			: problem.isEmpty() ? tr("%1 installed").arg(name) : tr("Download failed: %1").arg(name), 8000);
+		recordDownload(id, name, cancelled ? tr("Cancelled") : problem.isEmpty() ? tr("Completed") : tr("Failed"), problem);
 		updateDownloads();
 		if (!problem.isEmpty()) QMessageBox::warning(this, name, problem);
 	};
@@ -991,28 +1000,31 @@ MainWindow::MainWindow()
 	zoom->setValue(QSettings().value("zoom", 128).toInt());
 	statusBar()->addPermanentWidget(zoom);
 
-	auto *file = menuBar()->addMenu("&File");
-	file->addAction("&New entry...", QKeySequence::New, this, [this] { edit(-1); });
-	auto *imp = file->addMenu("&Import entry");
+	auto *file = menuBar()->addMenu(tr("&File"));
+	file->addAction(tr("&New entry..."), QKeySequence::New, this, [this] { edit(-1); });
+	auto *imp = file->addMenu(tr("&Import entry"));
 
-	imp->addAction("From file...", this, [this]
+	imp->addAction(tr("From file..."), this, [this]
 	{
-		QFile in(QFileDialog::getOpenFileName(this, "Import", {}, "JSON (*.json)"));
+		QFile in(QFileDialog::getOpenFileName(this, tr("Import"), {}, tr("JSON (*.json)")));
 
 		if (!in.open(QIODevice::ReadOnly)) return;
 		auto g = QJsonDocument::fromJson(in.readAll()).toVariant().toMap();
 		if (g["title"].toString().isEmpty()) return;
 
-		QMessageBox box(QMessageBox::Warning, "Import entry", "This entry can run commands. Import only if you trust it.",
+		QMessageBox box(QMessageBox::Warning, tr("Import entry"),
+			tr("This entry can run commands. Import only if you trust it."),
 			QMessageBox::Yes | QMessageBox::No, this);
+		box.button(QMessageBox::Yes)->setText(tr("Import"));
+		box.button(QMessageBox::No)->setText(tr("Cancel"));
 		box.setDetailedText(QJsonDocument::fromVariant(g).toJson());
 		if (box.exec() == QMessageBox::Yes) { g["id"] = add(g); changed(); fetchArt(g, false); }
 	});
 
-	auto *quit = file->addAction("E&xit", QKeySequence::Quit, this, &QWidget::close);
+	auto *quit = file->addAction(tr("E&xit"), QKeySequence::Quit, this, &QWidget::close);
 
-	auto *ed = menuBar()->addMenu("&Edit");
-	auto *play = ed->addAction("&Launch", this, [this]
+	auto *ed = menuBar()->addMenu(tr("&Edit"));
+	auto *play = ed->addAction(tr("&Launch"), this, [this]
 	{
 		if (current() < 0) return;
 		const QString id = games()[current()].toMap()["id"].toString();
@@ -1022,17 +1034,17 @@ MainWindow::MainWindow()
 	connect(ed, &QMenu::aboutToShow, this, [this, play]
 	{
 		const auto g = current() < 0 ? QVariantMap() : games()[current()].toMap();
-		play->setText(downloads->contains(g["id"].toString()) ? "&Cancel download"
-			: needsInstall(g) ? "&Install" : "&Launch");
+		play->setText(downloads->contains(g["id"].toString()) ? tr("&Cancel download")
+			: needsInstall(g) ? tr("&Install") : tr("&Launch"));
 	});
-	ed->addAction("&Edit...", this, [this] { if (current() >= 0) edit(current()); });
-	ed->addAction("&Remove", QKeySequence::Delete, this, [this]
+	ed->addAction(tr("&Edit..."), this, [this] { if (current() >= 0) edit(current()); });
+	ed->addAction(tr("&Remove"), QKeySequence::Delete, this, [this]
 	{
 		const int n = current(); if (n < 0) return;
 		const auto g = games()[n].toMap();
 		if (downloads->contains(g["id"].toString()))
 		{
-			statusBar()->showMessage("Cancel the download before removing this entry", 5000);
+			statusBar()->showMessage(tr("Cancel the download before removing this entry"), 5000);
 			return;
 		}
 		const PluginInfo *source = sourcePlugin(g);
@@ -1042,17 +1054,24 @@ MainWindow::MainWindow()
 
 		if (!path.isEmpty())
 		{
-			QMessageBox box(QMessageBox::Question, "Remove",
-				"Remove selected entry and delete its downloaded files?\n\n" + path,
+			QMessageBox box(QMessageBox::Question, tr("Remove"),
+				tr("Remove selected entry and delete its downloaded files?\n\n%1").arg(path),
 				QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel, this);
+			box.button(QMessageBox::Yes)->setText(tr("Remove"));
+			box.button(QMessageBox::No)->setText(tr("Keep files"));
+			box.button(QMessageBox::Cancel)->setText(tr("Cancel"));
 			box.setDefaultButton(QMessageBox::Cancel);
 			const int answer = box.exec();
 			if (answer == QMessageBox::Cancel) return;
 			deleteFiles = answer == QMessageBox::Yes;
 		}
-		else if (QMessageBox::question(this, "Remove", "Remove selected entry?") != QMessageBox::Yes)
+		else
 		{
-			return;
+			QMessageBox box(QMessageBox::Question, tr("Remove"), tr("Remove selected entry?"),
+				QMessageBox::Yes | QMessageBox::No, this);
+			box.button(QMessageBox::Yes)->setText(tr("Remove"));
+			box.button(QMessageBox::No)->setText(tr("Cancel"));
+			if (box.exec() != QMessageBox::Yes) return;
 		}
 
 		if (deleteFiles)
@@ -1060,7 +1079,7 @@ MainWindow::MainWindow()
 			QString error;
 			if (!source->uninstall(g, &error))
 			{
-				QMessageBox::warning(this, "Remove", error);
+				QMessageBox::warning(this, tr("Remove"), error);
 				return;
 			}
 		}
@@ -1075,41 +1094,49 @@ MainWindow::MainWindow()
 		changed();
 	});
 
-	ed->addAction("E&xport...", this, [this]
+	ed->addAction(tr("E&xport..."), this, [this]
 	{
 		const int n = current(); if (n < 0) return;
-		QFile out(QFileDialog::getSaveFileName(this, "Export", "entry.json", "JSON (*.json)"));
+		QFile out(QFileDialog::getSaveFileName(this, tr("Export"), tr("entry.json"), tr("JSON (*.json)")));
 		if (out.open(QIODevice::WriteOnly)) out.write(QJsonDocument::fromVariant(games()[n]).toJson());
 	});
-	ed->addAction("Fetch &artwork", this, [this] { if (current() >= 0) fetchArt(games()[current()].toMap(), true); });
+	ed->addAction(tr("Fetch &artwork"), this, [this] { if (current() >= 0) fetchArt(games()[current()].toMap(), true); });
 	auto *editEnd = ed->addSeparator();
-	ed->addAction("&Preferences...", this, [this] { prefs(""); });
+	ed->addAction(tr("&Preferences..."), this, [this] { prefs(""); });
 
-	auto *view = menuBar()->addMenu("&View");
+	auto *view = menuBar()->addMenu(tr("&View"));
 	auto *group = new QActionGroup(this);
 	mode = QSettings().value("mode", "grid").toString();
 
-	for (QString m : {"grid", "hero", "icons", "list"})
+	struct ViewMode { const char *id; const char *label; };
+	const ViewMode modes[] = {
+		{"grid", QT_TRANSLATE_NOOP("MainWindow", "Grid")},
+		{"hero", QT_TRANSLATE_NOOP("MainWindow", "Hero")},
+		{"icons", QT_TRANSLATE_NOOP("MainWindow", "Icons")},
+		{"list", QT_TRANSLATE_NOOP("MainWindow", "List")},
+	};
+	for (const ViewMode &vm : modes)
 	{
-		auto *a = view->addAction(m.left(1).toUpper() + m.mid(1), this, [this, m] { mode = m; fill(); });
+		const QString m = QString::fromLatin1(vm.id);
+		auto *a = view->addAction(tr(vm.label), this, [this, m] { mode = m; fill(); });
 		a->setCheckable(true); a->setChecked(m == mode); group->addAction(a);
 	}
 
-	view->addAction("Zoom in", QKeySequence::ZoomIn, this, [this] { zoom->setValue(zoom->value() + 16); });
-	view->addAction("Zoom out", QKeySequence::ZoomOut, this, [this] { zoom->setValue(zoom->value() - 16); });
-	auto *tools = menuBar()->addMenu("&Tools");
+	view->addAction(tr("Zoom in"), QKeySequence::ZoomIn, this, [this] { zoom->setValue(zoom->value() + 16); });
+	view->addAction(tr("Zoom out"), QKeySequence::ZoomOut, this, [this] { zoom->setValue(zoom->value() - 16); });
+	auto *tools = menuBar()->addMenu(tr("&Tools"));
 
-	auto *dataFolder = tools->addAction("&Open data folder", this, []
+	auto *dataFolder = tools->addAction(tr("&Open data folder"), this, []
 	{
 		QDir().mkpath(dataDir()); QDesktopServices::openUrl(QUrl::fromLocalFile(dataDir()));
 	});
 
-	tools->addAction("Download &manager...", this, [this] { showDownloads(); });
-	tools->addAction("Show &logs...", QKeySequence("Ctrl+L"), this, [this] { Logs::show(this); });
+	tools->addAction(tr("Download &manager..."), this, [this] { showDownloads(); });
+	tools->addAction(tr("Show &logs..."), QKeySequence("Ctrl+L"), this, [this] { Logs::show(this); });
 
-	auto *help = menuBar()->addMenu("&Help");
-	auto *about = help->addAction("&About", this, [this] { showAbout(); });
-	help->addAction("About &Qt", qApp, &QApplication::aboutQt);
+	auto *help = menuBar()->addMenu(tr("&Help"));
+	auto *about = help->addAction(tr("&About"), this, [this] { showAbout(); });
+	help->addAction(tr("About &Qt"), qApp, &QApplication::aboutQt);
 
 	for (QAbstractItemView *v : {static_cast<QAbstractItemView *>(grid), static_cast<QAbstractItemView *>(list)})
 	{
@@ -1129,8 +1156,8 @@ MainWindow::MainWindow()
 
 	// empty library
 	auto *box = new QVBoxLayout(empty);
-	auto *hint = new QLabel("No games yet");
-	auto *addButton = new QPushButton("Add / Import...");
+	auto *hint = new QLabel(tr("No games yet"));
+	auto *addButton = new QPushButton(tr("Add / Import..."));
 	addButton->setMenu(file);
 	box->addStretch();
 	box->addWidget(hint, 0, Qt::AlignHCenter);
@@ -1146,7 +1173,7 @@ MainWindow::MainWindow()
 
 	auto *viewEnd = view->addSeparator();
 	showMenu = QSettings().value("menubar", true).toBool();
-	auto *toggle = view->addAction("Show &menubar");
+	auto *toggle = view->addAction(tr("Show &menubar"));
 	toggle->setShortcut(QKeySequence("Ctrl+M"));
 	toggle->setCheckable(true); toggle->setChecked(showMenu);
 
@@ -1179,7 +1206,7 @@ MainWindow::MainWindow()
 		auto *i = platforms->itemAt(pt);
 		if (!i || i->data(Qt::UserRole).toString().isEmpty()) return;
 		const QString name = i->data(Qt::UserRole).toString();
-		QMenu m; if (m.addAction("Preferences...") == m.exec(platforms->mapToGlobal(pt))) prefs(name);
+		QMenu m; if (m.addAction(tr("Preferences...")) == m.exec(platforms->mapToGlobal(pt))) prefs(name);
 	});
 
 	resize(900, 600); split->setSizes({180, 720});
@@ -1204,7 +1231,11 @@ void MainWindow::closeEvent(QCloseEvent *e)
 {
 	if (downloads->busy())
 	{
-		if (QMessageBox::question(this, "Quit", "Downloads are still running. Stop them and quit?") != QMessageBox::Yes)
+		QMessageBox box(QMessageBox::Question, tr("Quit"), tr("Downloads are still running. Stop them and quit?"),
+			QMessageBox::Yes | QMessageBox::No, this);
+		box.button(QMessageBox::Yes)->setText(tr("Quit"));
+		box.button(QMessageBox::No)->setText(tr("Cancel"));
+		if (box.exec() != QMessageBox::Yes)
 		{
 			e->ignore();
 			return;

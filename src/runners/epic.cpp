@@ -1,5 +1,7 @@
 #include "plugin_registry.h"
 
+#include <QCoreApplication>
+
 QStringList wines(); // wine.cpp
 
 static QString legendaryBin()
@@ -85,11 +87,11 @@ static QList<Field> epicFields()
 {
 	return
 	{
-		{"epicid", "Epic app name (from legendary list)", false, {}},
-		{"epicargs", "Extra legendary args", false, {}},
+		{"epicid", QT_TRANSLATE_NOOP("QObject", "Epic app name (from legendary list)"), false, {}},
+		{"epicargs", QT_TRANSLATE_NOOP("QObject", "Extra legendary args"), false, {}},
 #ifndef Q_OS_WIN
-		{"wine", "Wine / Proton", false, wines},
-		{"prefix", "Prefix"},
+		{"wine", QT_TRANSLATE_NOOP("QObject", "Wine / Proton"), false, wines},
+		{"prefix", QT_TRANSLATE_NOOP("QObject", "Prefix")},
 #endif
 	};
 }
@@ -174,32 +176,32 @@ static QList<QVariantMap> importEpic(const PluginHost &, QString *error)
 static bool epicLogin(QWidget *parent)
 {
 	QDialog d(parent);
-	d.setWindowTitle("Epic Games login (legendary)");
+	d.setWindowTitle(QObject::tr("Epic Games login (legendary)"));
 
 	auto *l = new QVBoxLayout(&d);
-	auto *info = new QLabel(
+	auto *info = new QLabel(QObject::tr(
 		"legendary will print a URL. Open it in your browser, log in to Epic, "
-		"then copy the authorization code Epic gives you and paste it below.");
+		"then copy the authorization code Epic gives you and paste it below."));
 	info->setWordWrap(true);
 
 	auto *urlBox = new QPlainTextEdit;
 	urlBox->setReadOnly(true);
-	urlBox->setPlaceholderText("Waiting for legendary auth...");
+	urlBox->setPlaceholderText(QObject::tr("Waiting for legendary auth..."));
 
 	auto *code = new QLineEdit;
-	code->setPlaceholderText("Paste authorization code here");
+	code->setPlaceholderText(QObject::tr("Paste authorization code here"));
 
 	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
 	l->addWidget(info);
 	l->addWidget(urlBox);
-	l->addWidget(new QLabel("Authorization code:"));
+	l->addWidget(new QLabel(QObject::tr("Authorization code:")));
 	l->addWidget(code);
 	l->addWidget(buttons);
 
 	const QString bin = legendaryBin();
 	if (bin.isEmpty())
 	{
-		urlBox->setPlainText("Error: legendary binary not found in PATH or fallback locations.");
+		urlBox->setPlainText(QObject::tr("Error: legendary binary not found in PATH or fallback locations."));
 		buttons->button(QDialogButtonBox::Ok)->setEnabled(false);
 		d.resize(560, 240);
 		d.exec();
@@ -239,7 +241,7 @@ static bool epicLogin(QWidget *parent)
 		}
 		else
 		{
-			urlBox->appendPlainText(QStringLiteral("Auth exited with code %1.").arg(p->exitCode()));
+			urlBox->appendPlainText(QObject::tr("Auth exited with code %1.").arg(p->exitCode()));
 		}
 	});
 
@@ -259,10 +261,10 @@ static bool epicLogin(QWidget *parent)
 
 REGISTER_PLUGIN(epic,
 	.id = "epic",
-	.name = "Epic Games (legendary)",
+	.name = QT_TRANSLATE_NOOP("QObject", "Epic Games (legendary)"),
 	.fields = epicFields(),
 	.build = epic,
-	.settings = {{"epicdir", "Games folder (empty = legendary default)"}},
+	.settings = {{"epicdir", QT_TRANSLATE_NOOP("QObject", "Games folder (empty = legendary default)")}},
 	.idKey = "epicid",
 	.importer = importEpic,
 	.auth = {

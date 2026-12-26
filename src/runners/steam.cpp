@@ -1,5 +1,7 @@
 #include "plugin_registry.h"
 
+#include <QCoreApplication>
+
 static Command steam(const QVariantMap &o, QProcessEnvironment env)
 {
 	const QString url = "steam://rungameid/" + o["steamid"].toString();
@@ -50,7 +52,7 @@ static QList<QVariantMap> importSteam(const PluginHost &, QString *)
 }
 
 REGISTER_PLUGIN(steam,
-	.id = "steam", .name = "Steam",
+	.id = "steam", .name = QT_TRANSLATE_NOOP("QObject", "Steam"),
 	.build = steam,
 	.runner = false,
 	.idKey = "steamid",

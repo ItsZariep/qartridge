@@ -1,5 +1,7 @@
 #include "plugin_registry.h"
 
+#include <QCoreApplication>
+
 static Command retro(const QVariantMap &o, QProcessEnvironment env)
 {
 	Command c{o["retroarch"].toString(), {}, env};
@@ -38,7 +40,7 @@ static QList<QVariantMap> importRetroArch(const PluginHost &host, QString *)
 
 	if (!found)
 	{
-		dirs = {QFileDialog::getExistingDirectory(host.window, "RetroArch playlists folder")};
+		dirs = {QFileDialog::getExistingDirectory(host.window, QCoreApplication::translate("QObject", "RetroArch playlists folder"))};
 	}
 
 	QList<QVariantMap> out;
@@ -66,7 +68,7 @@ static QList<QVariantMap> importRetroArch(const PluginHost &host, QString *)
 }
 
 REGISTER_PLUGIN(retro,
-	.id = "retroarch", .name = "RetroArch",
-	.fields = {{"retroarch", "RetroArch binary"}, {"core", "Libretro core"}},
+	.id = "retroarch", .name = QT_TRANSLATE_NOOP("QObject", "RetroArch"),
+	.fields = {{"retroarch", QT_TRANSLATE_NOOP("QObject", "RetroArch binary")}, {"core", QT_TRANSLATE_NOOP("QObject", "Libretro core")}},
 	.build = retro,
 	.importer = importRetroArch)
