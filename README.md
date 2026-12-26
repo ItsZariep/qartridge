@@ -1,15 +1,13 @@
 # Qartridge
 
-A simple but functional Qt-based game launcher
-
-tracks release repositories, detects updates, and downloads/installs tarballs or
-standalone executables.
+A simple but functional Qt-based game launcher with classic UI
 
 ## Features:
 
 - Manage Native, Wine, Steam, Epic GOG and Libretro games
 - Setup envvars and pre/post exec commands
 - Non-heavy UI, just native Qt with classic UI
+- Gamepad support
 - SteamGriDB integration
 
 ## Requirements:

@@ -1,0 +1,140 @@
+name: Build
+
+on:
+  push:
+    branches: [ci]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  QT_VERSION: "6.8.*"
+  SDL_VERSION: "3.4.22"
+
+jobs:
+  linux:
+    name: Linux AppImage
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build file \
+            libgl1-mesa-dev libegl1-mesa-dev libfontconfig1-dev \
+            libxkbcommon-dev libxkbcommon-x11-0 \
+            libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+            libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxcb-xkb1 \
+            libsdl2-2.0-0
+
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          cache: true
+
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+
+      - name: Package AppImage
+        env:
+          LDAI_OUTPUT: qartridge-linux-x86_64.AppImage
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: |
+          base=https://github.com/linuxdeploy
+          curl -fsSLO "$base/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage"
+          curl -fsSLO "$base/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage"
+          chmod +x linuxdeploy*.AppImage
+
+          export QMAKE="$QT_ROOT_DIR/bin/qmake"
+
+          ./linuxdeploy-x86_64.AppImage --appdir AppDir \
+            --executable build/qartridge \
+            --library /usr/lib/x86_64-linux-gnu/libSDL2-2.0.so.0 \
+            --desktop-file src/qartridge.desktop \
+            --icon-file src/qartridge.svg \
+            --plugin qt \
+            --output appimage
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: qartridge-linux-x86_64.AppImage
+          archive: false
+          if-no-files-found: error
+
+  windows:
+    name: Windows zip
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          cache: true
+
+      - name: Configure
+        run: cmake -S . -B build -A x64
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Deploy Qt
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item build/Release/qartridge.exe dist/
+          windeployqt --release --no-compiler-runtime dist/qartridge.exe
+
+      - name: Add SDL3 and the MSVC runtime
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $url = "https://github.com/libsdl-org/SDL/releases/download/release-$env:SDL_VERSION/SDL3-$env:SDL_VERSION-win32-x64.zip"
+          Invoke-WebRequest $url -OutFile sdl.zip
+          Expand-Archive sdl.zip -DestinationPath sdl
+          Copy-Item sdl/SDL3.dll dist/
+
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -property installationPath
+          $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" |
+            Sort-Object FullName | Select-Object -Last 1
+          Copy-Item "$($crt.FullName)\*.dll" dist/
+
+          Compress-Archive -Path dist/* -DestinationPath qartridge-windows-x64.zip
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: qartridge-windows-x64.zip
+          archive: false
+          if-no-files-found: error
+
+  release:
+    name: Draft release
+    needs: [linux, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create or update the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          ls -l dist
+          short=${GITHUB_SHA::7}
+          tag="build-$short"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/* --clobber
+          else
+            gh release create "$tag" dist/* --draft \
+              --target "$GITHUB_SHA" \
+              --title "Qartridge $short" \
+              --notes "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA"
+          fi
