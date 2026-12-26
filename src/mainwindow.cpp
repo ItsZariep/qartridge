@@ -4,6 +4,24 @@
 #include <QCoreApplication>
 #include <QPainter>
 #include <QPen>
+#include <QSet>
+#include <QStyledItemDelegate>
+
+// games whose last launch failed
+static QSet<QString> failedGames;
+
+struct TitleDelegate : QStyledItemDelegate
+{
+	using QStyledItemDelegate::QStyledItemDelegate;
+	void initStyleOption(QStyleOptionViewItem *o, const QModelIndex &i) const override
+	{
+		QStyledItemDelegate::initStyleOption(o, i);
+		if (const QVariant c = i.data(Qt::ForegroundRole); c.isValid())
+		{
+			o->palette.setBrush(QPalette::HighlightedText, c.value<QBrush>());
+		}
+	}
+};
 
 static QList<Field> commonFields()
 {
@@ -269,6 +287,7 @@ void MainWindow::fill()
 		if (needsInstall(g)) t->setToolTip(tr("Not installed"));
 
 		t->setData(n); t->setData(g["id"], Qt::UserRole + 2);
+		if (failedGames.contains(g["id"].toString())) t->setForeground(QBrush(Qt::red));
 		model.appendRow({t, new QStandardItem(g["platform"].toString()), new QStandardItem(g["runner"].toString())});
 	}
 
@@ -329,6 +348,7 @@ void MainWindow::refreshItem(const QString &id)
 		if (item->data(Qt::UserRole + 2).toString() != id) continue;
 		const auto g = games()[item->data().toInt()].toMap();
 		item->setIcon(itemIcon(g));
+		item->setData(failedGames.contains(id) ? QVariant(QBrush(Qt::red)) : QVariant(), Qt::ForegroundRole);
 		item->setData(QVariant(), Qt::UserRole + 3); // drop any icon saved by the artwork loader
 		item->setToolTip(downloads->contains(id) ? tr("Downloading") : needsInstall(g) ? tr("Not installed") : QString());
 	}
@@ -480,7 +500,25 @@ void MainWindow::launch()
 
 	const PluginInfo *source = sourcePlugin(g);
 	const PluginInfo *plugin = launcher(g);
-	auto fail = [this](const QString &title, const QString &text) { QMessageBox::warning(this, title, text); };
+	const QString id = g["id"].toString();
+	const QString failedMessage = tr("game failed to launch, see logs (Ctrl+L) for more info");
+
+	// clear the mark left by a previous attempt
+	if (failedGames.remove(id)) refreshItem(id);
+	if (statusBar()->currentMessage() == failedMessage) statusBar()->clearMessage();
+
+	auto markFailed = [this, id, failedMessage]
+	{
+		failedGames.insert(id);
+		refreshItem(id);
+		statusBar()->showMessage(failedMessage);
+	};
+	auto fail = [this, g, markFailed](const QString &title, const QString &text)
+	{
+		Logs::write(Logs::create(g["title"].toString()), "Failed to launch: " + text);
+		markFailed();
+		QMessageBox::warning(this, title, text);
+	};
 
 	if (!plugin || !plugin->build)
 	{
@@ -529,12 +567,14 @@ void MainWindow::launch()
 		{
 			Logs::write(log, status == QProcess::NormalExit
 				? "Exited with code " + QString::number(code) : QString("The process crashed or was killed"));
+			if (status != QProcess::NormalExit || code != 0) markFailed();
 			done();
 		});
 		connect(p, &QProcess::errorOccurred, this, [=](QProcess::ProcessError err)
 		{
 			if (err != QProcess::FailedToStart) return;
 			Logs::write(log, "Failed to start: " + p->errorString());
+			markFailed();
 			QMessageBox::warning(this, tr("Launch failed"), p->errorString());
 			done();
 		});
@@ -943,6 +983,8 @@ MainWindow::MainWindow()
 	grid->setViewMode(QListView::IconMode); grid->setResizeMode(QListView::Adjust);
 	grid->setMovement(QListView::Static); grid->setWordWrap(true);
 	list->setRootIsDecorated(false);
+	grid->setItemDelegate(new TitleDelegate(grid));
+	list->setItemDelegate(new TitleDelegate(list));
 
 	// SteamGridDB helper
 	sgdb = new Sgdb(statusBar(), this);
