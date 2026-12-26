@@ -5,6 +5,8 @@
 
 struct MainWindow : QMainWindow
 {
+	Q_OBJECT
+public:
 	QVariantMap db;
 	QStandardItemModel model;
 	QSplitter *split = new QSplitter;

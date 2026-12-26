@@ -1,5 +1,7 @@
 #include "plugin_registry.h"
 
+#include <QCoreApplication>
+
 QStringList wines() // other plugins can use it
 {
 	QStringList out{""};
@@ -52,21 +54,21 @@ static void protonManager(const PluginHost &host, const QVariantMap &)
 	auto a = QProcess::splitCommand(host.settings()["protonmgr"].toString());
 	if (a.isEmpty()) return host.openSettings("wine");
 	const auto program = a.takeFirst();
-	if (!QProcess::startDetached(program, a)) QMessageBox::warning(host.window, "Error", "Could not start " + program);
+	if (!QProcess::startDetached(program, a)) QMessageBox::warning(host.window, QObject::tr("Error"), QObject::tr("Could not start %1").arg(program));
 }
 
 static QList<Field> wineFields()
 {
 #ifdef Q_OS_WIN
-	return {{"args", "Arguments"}};
+	return {{"args", QT_TRANSLATE_NOOP("QObject", "Arguments")}};
 #else
-	return {{"wine", "Wine / Proton", false, wines}, {"prefix", "Prefix"}, {"args", "Arguments"}};
+	return {{"wine", QT_TRANSLATE_NOOP("QObject", "Wine / Proton"), false, wines}, {"prefix", QT_TRANSLATE_NOOP("QObject", "Prefix")}, {"args", QT_TRANSLATE_NOOP("QObject", "Arguments")}};
 #endif
 }
 
 REGISTER_PLUGIN(wine,
-	.id = "wine", .name = "Wine",
+	.id = "wine", .name = QT_TRANSLATE_NOOP("QObject", "Wine"),
 	.fields = wineFields(),
 	.build = wine,
-	.settings = {{"protonmgr", "Proton manager command"}},
-	.actions = {{MenuId::Tools, "Launch &Proton Manager", protonManager}})
+	.settings = {{"protonmgr", QT_TRANSLATE_NOOP("QObject", "Proton manager command")}},
+	.actions = {{MenuId::Tools, QT_TRANSLATE_NOOP("QObject", "Launch &Proton Manager"), protonManager}})
