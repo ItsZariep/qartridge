@@ -86,12 +86,20 @@ Gamepad::~Gamepad()
 
 bool Gamepad::load()
 {
-	sdl.setFileNameAndVersion("SDL3", 0); // SDL3 library
-	if (!sdl.load())
-	{
-		qInfo("Gamepad support disabled: %s", qPrintable(sdl.errorString()));
-		return false;
-	}
+	if (load(true) || load(false)) return true;
+	qInfo("Gamepad support disabled: no usable SDL3 or SDL2");
+	return false;
+}
+
+bool Gamepad::load(bool useSdl3)
+{
+	sdl3 = useSdl3;
+#ifdef Q_OS_WIN
+	sdl.setFileName(sdl3 ? "SDL3" : "SDL2");
+#else
+	sdl.setFileNameAndVersion(sdl3 ? "SDL3" : "SDL2-2.0", 0);
+#endif
+	if (!sdl.load()) return false;
 
 	bool ok = true;
 	auto resolve = [&](auto &fn, const char *name)
@@ -100,23 +108,41 @@ bool Gamepad::load()
 		ok = ok && fn;
 	};
 
-	resolve(sdlInit, "SDL_Init");
 	resolve(sdlQuit, "SDL_Quit");
 	resolve(sdlSetHint, "SDL_SetHint");
 	resolve(sdlPumpEvents, "SDL_PumpEvents");
 	resolve(sdlFlushEvents, "SDL_FlushEvents");
 	resolve(sdlFree, "SDL_free");
-	resolve(sdlGetGamepads, "SDL_GetGamepads");
-	resolve(sdlOpenGamepad, "SDL_OpenGamepad");
-	resolve(sdlCloseGamepad, "SDL_CloseGamepad");
-	resolve(sdlGetButton, "SDL_GetGamepadButton");
-	resolve(sdlGetAxis, "SDL_GetGamepadAxis");
+	resolve(sdlCloseGamepad, sdl3 ? "SDL_CloseGamepad" : "SDL_GameControllerClose");
+	resolve(sdlGetButton, sdl3 ? "SDL_GetGamepadButton" : "SDL_GameControllerGetButton");
+	resolve(sdlGetAxis, sdl3 ? "SDL_GetGamepadAxis" : "SDL_GameControllerGetAxis");
+
+	if (sdl3)
+	{
+		resolve(sdlInit, "SDL_Init");
+		resolve(sdlGetGamepads, "SDL_GetGamepads");
+		resolve(sdlOpenGamepad, "SDL_OpenGamepad");
+	}
+	else
+	{
+		resolve(sdl2Init, "SDL_Init");
+		resolve(sdlNumJoysticks, "SDL_NumJoysticks");
+		resolve(sdlIsGameController, "SDL_IsGameController");
+		resolve(sdlGetDeviceInstanceID, "SDL_JoystickGetDeviceInstanceID");
+		resolve(sdl2Open, "SDL_GameControllerOpen");
+	}
 	if (!ok) return false;
 
 	sdlSetHint("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1");
 	sdlSetHint("SDL_NO_SIGNAL_HANDLERS", "1");
-	ready = sdlInit(InitGamepad);
-	if (!ready) qWarning("Gamepad support disabled: SDL_Init failed");
+
+	// match SDL3: South/East by position
+	if (!sdl3)
+	{
+		sdlSetHint("SDL_GAMECONTROLLER_USE_BUTTON_LABELS", "0");
+	}
+
+	ready = sdl3 ? sdlInit(InitGamepad) : sdl2Init(InitGamepad) == 0; // SDL2: 0 = success
 	return ready;
 }
 

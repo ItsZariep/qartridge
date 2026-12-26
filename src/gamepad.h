@@ -23,6 +23,7 @@ private:
 	enum Action { Up, Down, Left, Right, Accept, Cancel, Logs, Menu, PrevTab, NextTab, OpenMenu, FocusNext, ActionCount };
 
 	bool load();
+	bool load(bool useSdl3);
 	void poll();
 	void handle(Action action);
 	void navigate(int key);
@@ -42,6 +43,7 @@ private:
 
 	QLibrary sdl;
 	QTimer timer;
+	bool sdl3 = false;
 	bool ready = false;
 	bool held[ActionCount] = {};
 	qint64 repeatAt[ActionCount] = {};
@@ -56,8 +58,16 @@ private:
 	quint32 *(*sdlGetGamepads)(int *) = nullptr;
 	void *(*sdlOpenGamepad)(quint32) = nullptr;
 	void (*sdlCloseGamepad)(void *) = nullptr;
-	bool (*sdlGetButton)(void *, int) = nullptr;
+	quint8 (*sdlGetButton)(void *, int) = nullptr;
 	qint16 (*sdlGetAxis)(void *, int) = nullptr;
+
+	// SDL2 ABI Fallback
+
+	int (*sdl2Init)(quint32) = nullptr;
+	int (*sdlNumJoysticks)() = nullptr;
+	int (*sdlIsGameController)(int) = nullptr;
+	qint32 (*sdlGetDeviceInstanceID)(int) = nullptr;
+	void *(*sdl2Open)(int) = nullptr;
 
 	QHash<quint32, void *> pads;
 };
