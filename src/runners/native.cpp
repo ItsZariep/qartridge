@@ -1,5 +1,7 @@
 #include "plugin_registry.h"
 
+#include <QCoreApplication>
+
 static Command native(const QVariantMap &o, QProcessEnvironment env)
 {
 	const auto t = o["target"].toString();
@@ -8,7 +10,7 @@ static Command native(const QVariantMap &o, QProcessEnvironment env)
 }
 
 REGISTER_PLUGIN(native,
-	.id = "native", .name = "Native",
-	.fields = {{"args", "Arguments"}},
+	.id = "native", .name = QT_TRANSLATE_NOOP("QObject", "Native"),
+	.fields = {{"args", QT_TRANSLATE_NOOP("QObject", "Arguments")}},
 	.build = native,
 	.required = true)

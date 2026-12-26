@@ -1050,12 +1050,12 @@ bool gogUninstall(const QString &id, QString *error)
 }
 
 REGISTER_PLUGIN(gog,
-	.id = "gog", .name = "GOG",
+	.id = "gog", .name = QT_TRANSLATE_NOOP("QObject", "GOG"),
 #ifndef Q_OS_WIN
-	.fields = {{"wine", "Wine / Proton", false, wines}, {"prefix", "Prefix"}},
+	.fields = {{"wine", QT_TRANSLATE_NOOP("QObject", "Wine / Proton"), false, wines}, {"prefix", QT_TRANSLATE_NOOP("QObject", "Prefix")}},
 #endif
 	.build = gogLaunch,
-	.settings = {{"gogdir", "Games folder (empty = automatic)"}, {"gogdl", "c-gogdl binary (empty = auto-download)"}},
+	.settings = {{"gogdir", QT_TRANSLATE_NOOP("QObject", "Games folder (empty = automatic)")}, {"gogdl", QT_TRANSLATE_NOOP("QObject", "c-gogdl binary (empty = auto-download)")}},
 	.runner = false,
 	.idKey = "gogid",
 	.managed = true,

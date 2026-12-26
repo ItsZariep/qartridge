@@ -39,7 +39,7 @@ void Sgdb::api(const QString &url, std::function<void(QByteArray)> done)
 			reply->deleteLater(); --active;
 			if (reply->error())
 			{
-				if (status) status->showMessage("SteamGridDB: " + reply->errorString(), 8000);
+				if (status) status->showMessage(tr("SteamGridDB: %1").arg(reply->errorString()), 8000);
 			}
 			else
 			{
@@ -158,7 +158,7 @@ void Sgdb::fetch(const QVariantMap &g, bool overwrite)
 {
 	if (apiKey.isEmpty())
 	{
-		if (status) status->showMessage("Set a SteamGridDB API key in Preferences to fetch artwork", 8000);
+		if (status) status->showMessage(tr("Set a SteamGridDB API key in Preferences to fetch artwork"), 8000);
 		return;
 	}
 

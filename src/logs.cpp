@@ -79,7 +79,7 @@ class LogDialog : public QDialog
 public:
 	explicit LogDialog(QWidget *parent) : QDialog(parent)
 	{
-		setWindowTitle("Logs");
+		setWindowTitle(QObject::tr("Logs"));
 		auto *l = new QVBoxLayout(this);
 
 		runs = new QComboBox;
@@ -90,8 +90,8 @@ public:
 		new Highlighter(view);
 
 		auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close);
-		save = buttons->addButton("Save logs to...", QDialogButtonBox::ActionRole);
-		open = buttons->addButton("View in text editor", QDialogButtonBox::ActionRole);
+		save = buttons->addButton(QObject::tr("Save logs to..."), QDialogButtonBox::ActionRole);
+		open = buttons->addButton(QObject::tr("View in text editor"), QDialogButtonBox::ActionRole);
 		for (auto *b : buttons->buttons()) static_cast<QPushButton *>(b)->setAutoDefault(false);
 
 		l->addWidget(runs); l->addWidget(view); l->addWidget(buttons);
@@ -142,7 +142,7 @@ public:
 
 		const bool any = runs->count() > 0;
 		save->setEnabled(any); open->setEnabled(any);
-		view->setPlaceholderText(any ? "No output yet" : "Nothing has been launched or downloaded yet");
+		view->setPlaceholderText(any ? QObject::tr("No output yet") : QObject::tr("Nothing has been launched or downloaded yet"));
 	}
 
 private:
@@ -203,14 +203,14 @@ private:
 	{
 		const QString source = path();
 		if (source.isEmpty()) return;
-		const QString target = QFileDialog::getSaveFileName(this, "Save logs",
-			QDir::homePath() + "/" + QFileInfo(source).fileName(), "Log files (*.log *.txt);;All files (*)");
+		const QString target = QFileDialog::getSaveFileName(this, QObject::tr("Save logs"),
+			QDir::homePath() + "/" + QFileInfo(source).fileName(), QObject::tr("Log files (*.log *.txt);;All files (*)"));
 		if (target.isEmpty()) return;
 
 		QSaveFile out(target);
 		if (!out.open(QIODevice::WriteOnly) || !copyTo(out) || !out.commit())
 		{
-			QMessageBox::warning(this, "Logs", "Could not save " + target);
+			QMessageBox::warning(this, QObject::tr("Logs"), QObject::tr("Could not save %1").arg(target));
 		}
 	}
 
@@ -221,13 +221,13 @@ private:
 		out.setAutoRemove(false);
 		if (!out.open() || !copyTo(out))
 		{
-			QMessageBox::warning(this, "Logs", "Could not write a temporary file.");
+			QMessageBox::warning(this, QObject::tr("Logs"), QObject::tr("Could not write a temporary file."));
 			return;
 		}
 		out.close();
 		if (!QDesktopServices::openUrl(QUrl::fromLocalFile(out.fileName())))
 		{
-			QMessageBox::warning(this, "Logs", "No text editor could be opened. The log is at " + out.fileName());
+			QMessageBox::warning(this, QObject::tr("Logs"), QObject::tr("No text editor could be opened. The log is at %1").arg(out.fileName()));
 		}
 	}
 };
