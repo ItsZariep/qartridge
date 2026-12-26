@@ -25,7 +25,8 @@ bool writeJson(const QString &path, const QJsonObject &o, bool ownerOnly = false
 
 QString findProgram(const QString &name, const QStringList &fallbacks = {});
 
-ProcResult runProcess(const QString &program, const QStringList &args, int timeoutMs = 60000);
+ProcResult runProcess(const QString &program, const QStringList &args, int timeoutMs = 60000,
+	const QMap<QString, QString> &env = {});
 
 QIcon progressIcon(int percent, const QIcon &base = {});
 
@@ -37,6 +38,7 @@ struct InstallJob
 {
 	QString program;
 	QStringList args;
+	QMap<QString, QString> env = {};
 	std::function<void(bool ok)> finish = {}; // record the result
 };
 

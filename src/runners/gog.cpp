@@ -273,35 +273,30 @@ QString executableFile(const QString &path)
 	return info.isExecutable() ? info.absoluteFilePath() : QString();
 }
 
+QMap<QString, QString> gogdlEnv()
+{
+	return {{"APPIMAGE_EXTRACT_AND_RUN", "1"}};
+}
+
 QString gogdlTarget()
 {
-#ifdef Q_OS_WIN
-	return dataPath("bin/gogdl.exe");
+#ifdef Q_OS_LINUX
+	return dataPath("bin/c-gogdl.AppImage");
 #else
-	return dataPath("bin/gogdl");
+	return dataPath("bin/c-gogdl");
 #endif
 }
 
 QString gogdlAsset()
 {
-#if defined(Q_OS_WIN)
+#ifdef Q_OS_LINUX
 #if defined(Q_PROCESSOR_ARM_64) || defined(__aarch64__)
-	return "gogdl_windows_arm64.exe";
+	return "c-gogdl-aarch64.AppImage";
 #else
-	return "gogdl_windows_x86_64.exe";
-#endif
-#elif defined(Q_OS_MACOS)
-#if defined(Q_PROCESSOR_ARM_64) || defined(__aarch64__)
-	return "gogdl_macos_arm64";
-#else
-	return "gogdl_macos_x86_64";
+	return "c-gogdl-x86_64.AppImage";
 #endif
 #else
-#if defined(Q_PROCESSOR_ARM_64) || defined(__aarch64__)
-	return "gogdl_linux_arm64";
-#else
-	return "gogdl_linux_x86_64";
-#endif
+	return {};
 #endif
 }
 
@@ -316,17 +311,23 @@ QString findGogdl(const QString &custom)
 		// Invalid custom path: fall back to auto-detection
 	}
 
-	return findProgram("gogdl", {gogdlTarget(), QDir::homePath() + "/.local/bin/gogdl"});
+	return findProgram("c-gogdl", {gogdlTarget(), QDir::homePath() + "/.local/bin/c-gogdl"});
 }
 
 QString ensureGogdl(const QString &custom, QString *error)
 {
+	const QString asset = gogdlAsset();
+	if (asset.isEmpty())
+	{
+		if (error) *error = QObject::tr("c-gogdl releases are only available for Linux.");
+		return {};
+	}
 	if (auto found = findGogdl(custom); !found.isEmpty()) return found;
 
 	const QString target = gogdlTarget();
-	const QString url = "https://github.com/Heroic-Games-Launcher/heroic-gogdl/releases/latest/download/" + gogdlAsset();
+	const QString url = "https://github.com/javiercplus/c-gogdl/releases/download/latest/" + asset;
 
-	QProgressDialog progress(QObject::tr("Downloading gogdl..."), QObject::tr("Cancel"), 0, 100, QApplication::activeWindow());
+	QProgressDialog progress(QObject::tr("Downloading c-gogdl..."), QObject::tr("Cancel"), 0, 100, QApplication::activeWindow());
 	progress.setWindowTitle(QObject::tr("GOG"));
 	progress.setWindowModality(Qt::WindowModal);
 	progress.setMinimumDuration(0);
@@ -374,8 +375,8 @@ QString ensureGogdl(const QString &custom, QString *error)
 	if (!ok)
 	{
 		if (error) *error = canceled
-			? QObject::tr("gogdl download cancelled.")
-			: QObject::tr("Could not download gogdl: %1").arg(status && status != 200 ? QString::number(status) : replyError);
+			? QObject::tr("c-gogdl download cancelled.")
+			: QObject::tr("Could not download c-gogdl: %1").arg(status && status != 200 ? QString::number(status) : replyError);
 		return {};
 	}
 
@@ -383,7 +384,7 @@ QString ensureGogdl(const QString &custom, QString *error)
 	QSaveFile f(target);
 	if (!f.open(QIODevice::WriteOnly) || f.write(data) < 0 || !f.commit())
 	{
-		if (error) *error = QObject::tr("Could not save gogdl to %1").arg(target);
+		if (error) *error = QObject::tr("Could not save c-gogdl to %1").arg(target);
 		return {};
 	}
 #ifdef Q_OS_UNIX
@@ -392,7 +393,7 @@ QString ensureGogdl(const QString &custom, QString *error)
 #endif
 	if (auto found = executableFile(target); !found.isEmpty()) return found;
 
-	if (error) *error = QObject::tr("The downloaded gogdl is not executable: %1").arg(target);
+	if (error) *error = QObject::tr("The downloaded c-gogdl is not executable: %1").arg(target);
 	return {};
 }
 
@@ -530,28 +531,18 @@ Installed installedInfo(const QString &id)
 
 QString gogdlInfo(const QString &gogdl, const QString &auth, const QString &id, const QString &platform)
 {
-	const ProcResult r = runProcess(gogdl, {"--auth-config-path", auth, "info", id, "--os", platform}, 30000);
+	const ProcResult r = runProcess(gogdl,
+		{"--auth-config-path", auth, "info", id, "--os", platform}, 30000, gogdlEnv());
 	return r.ok ? QString::fromUtf8(r.out) : QString();
 }
 
-QString detectPlatform(const QVariantMap &g)
+QString detectPlatform(const QVariantMap &)
 {
-#if defined(Q_OS_WIN)
-	return "windows";
-#elif defined(Q_OS_MACOS)
+#if defined(Q_OS_MACOS)
 	return "osx";
 #else
-	QStringList platforms = g["gogplatforms"].toStringList();
-	if (platforms.isEmpty())
-	{
-		const Response r = request(apiRequest("https://api.gog.com/products/" + g["gogid"].toString() + "?locale=en-US", {}));
-		if (r.status == 200)
-		{
-			auto compat = QJsonDocument::fromJson(r.body).object()["content_system_compatibility"].toObject();
-			if (compat["linux"].toBool()) platforms << "linux";
-		}
-	}
-	return platforms.contains("linux") ? "linux" : "windows";
+	// c-gogdl currently downloads content-system v2 builds (windows/osx).
+	return "windows";
 #endif
 }
 
@@ -934,7 +925,7 @@ InstallJob gogInstall(const QVariantMap &g, QString *error)
 	};
 
 	return {gogdl, {"--auth-config-path", gogdlAuthFile(), "download", id, "--platform", platform,
-		"--path", root, "--support", support, "--skip-dlcs"}, finish};
+		"--path", root, "--support", support, "--skip-dlcs"}, gogdlEnv(), finish};
 }
 
 Command gogLaunch(const QVariantMap &o, QProcessEnvironment env)
@@ -946,7 +937,7 @@ Command gogLaunch(const QVariantMap &o, QProcessEnvironment env)
 	if (gogdl.isEmpty())
 	{
 		return {{}, {}, env, downloadError.isEmpty()
-			? QObject::tr("gogdl was not found or is not executable. Install gogdl or set a valid gogdl binary in Preferences > GOG.")
+			? QObject::tr("c-gogdl was not found or is not executable. Install c-gogdl or set a valid c-gogdl binary in Preferences > GOG.")
 			: downloadError};
 	}
 	if (installed.path.isEmpty() || !QDir(installed.path).exists())
@@ -1008,6 +999,7 @@ Command gogLaunch(const QVariantMap &o, QProcessEnvironment env)
 		args << "--no-wine" << "--wrapper" << wrapper.join(' ');
 	}
 #endif
+	env.insert("APPIMAGE_EXTRACT_AND_RUN", "1");
 	return {gogdl, args, env};
 }
 
@@ -1061,7 +1053,7 @@ REGISTER_PLUGIN(gog,
 	.fields = {{"wine", "Wine / Proton", false, wines}, {"prefix", "Prefix"}},
 #endif
 	.build = gogLaunch,
-	.settings = {{"gogdir", "Games folder (empty = automatic)"}, {"gogdl", "gogdl binary (empty = auto-download)"}},
+	.settings = {{"gogdir", "Games folder (empty = automatic)"}, {"gogdl", "c-gogdl binary (empty = auto-download)"}},
 	.runner = false,
 	.idKey = "gogid",
 	.managed = true,
