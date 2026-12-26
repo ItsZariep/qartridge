@@ -56,9 +56,16 @@ QString findProgram(const QString &name, const QStringList &fallbacks)
 	return {};
 }
 
-ProcResult runProcess(const QString &program, const QStringList &args, int timeoutMs)
+ProcResult runProcess(const QString &program, const QStringList &args, int timeoutMs,
+	const QMap<QString, QString> &env)
 {
 	QProcess p;
+	if (!env.isEmpty())
+	{
+		auto e = QProcessEnvironment::systemEnvironment();
+		for (auto i = env.begin(); i != env.end(); ++i) e.insert(i.key(), i.value());
+		p.setProcessEnvironment(e);
+	}
 	p.start(program, args);
 	const bool finished = p.waitForFinished(timeoutMs);
 	if (!finished)
@@ -239,6 +246,7 @@ void Downloader::next()
 	process->setProcessChannelMode(QProcess::MergedChannels);
 	auto env = QProcessEnvironment::systemEnvironment();
 	env.insert("PYTHONUNBUFFERED", "1");
+	for (auto i = job.env.begin(); i != job.env.end(); ++i) env.insert(i.key(), i.value());
 	process->setProcessEnvironment(env);
 #ifdef Q_OS_UNIX
 	process->setChildProcessModifier([] { ::setpgid(0, 0); });
