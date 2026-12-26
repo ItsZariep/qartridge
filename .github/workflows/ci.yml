@@ -51,11 +51,12 @@ jobs:
 
           export QMAKE="$QT_ROOT_DIR/bin/qmake"
 
+          cp src/qartridge.svg applications-games.svg
           ./linuxdeploy-x86_64.AppImage --appdir AppDir \
             --executable build/qartridge \
             --library /usr/lib/x86_64-linux-gnu/libSDL2-2.0.so.0 \
             --desktop-file src/qartridge.desktop \
-            --icon-file src/qartridge.svg \
+            --icon-file applications-games.svg \
             --plugin qt \
             --output appimage
 

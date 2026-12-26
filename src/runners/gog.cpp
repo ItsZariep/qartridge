@@ -1078,11 +1078,16 @@ bool gogUninstall(const QString &id, QString *error)
 	return true;
 }
 
+// MSVC does not allow preprocessors inside macro arguments
+#ifdef Q_OS_WIN
+#define GOG_FIELDS {}
+#else
+#define GOG_FIELDS {{"wine", QT_TRANSLATE_NOOP("QObject", "Wine / Proton"), false, wines}, {"prefix", QT_TRANSLATE_NOOP("QObject", "Prefix")}}
+#endif
+
 REGISTER_PLUGIN(gog,
 	.id = "gog", .name = QT_TRANSLATE_NOOP("QObject", "GOG"),
-#ifndef Q_OS_WIN
-	.fields = {{"wine", QT_TRANSLATE_NOOP("QObject", "Wine / Proton"), false, wines}, {"prefix", QT_TRANSLATE_NOOP("QObject", "Prefix")}},
-#endif
+	.fields = GOG_FIELDS,
 	.build = gogLaunch,
 	.settings = {{"gogdir", QT_TRANSLATE_NOOP("QObject", "Games folder (empty = automatic)")}, {"gogdl", QT_TRANSLATE_NOOP("QObject", "gogdl binary (empty = auto-download)")}},
 	.runner = false,
