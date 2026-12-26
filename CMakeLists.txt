@@ -12,6 +12,7 @@ file(GLOB RUNNER_SOURCES CONFIGURE_DEPENDS
 )
 
 add_executable(qartridge
+	src/gamepad.cpp
 	src/logs.cpp
 	src/main.cpp
 	src/mainwindow.cpp

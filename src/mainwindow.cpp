@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "gamepad.h"
 #include "logs.h"
 
 #include <QCoreApplication>
@@ -1267,6 +1268,9 @@ MainWindow::MainWindow()
 			fetchArt(g, false);
 		}
 	}
+
+	// start gamepad (gamepad.cpp)
+	new Gamepad(this, platforms, views, [this] { Logs::show(this); });
 }
 
 void MainWindow::closeEvent(QCloseEvent *e)
