@@ -25,6 +25,13 @@ add_executable(qartridge
 	${RUNNER_SOURCES}
 )
 
+# windows ico
+set(APP_ICO "${CMAKE_CURRENT_SOURCE_DIR}/src/qartridge.ico")
+if(WIN32 AND EXISTS "${APP_ICO}")
+	file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/qartridge.rc" "IDI_ICON1 ICON \"${APP_ICO}\"\n")
+	target_sources(qartridge PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/qartridge.rc")
+endif()
+
 qt_add_translations(qartridge
 	TS_FILES
 		i18n/qartridge_es.ts
