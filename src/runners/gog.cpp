@@ -992,9 +992,11 @@ Command gogLaunch(const QVariantMap &o, QProcessEnvironment env)
 		}
 
 
+		// c-gogdl parses --wrapper with QProcess::splitCommand(), which strips
+		// double quotes but keeps single quotes as literal characters.
 		for (QString &part : wrapper)
 		{
-			part = "'" + part.replace("'", "'\\''") + "'";
+			part = "\"" + part + "\"";
 		}
 		args << "--no-wine" << "--wrapper" << wrapper.join(' ');
 	}
