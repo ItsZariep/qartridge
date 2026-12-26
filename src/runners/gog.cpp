@@ -278,26 +278,41 @@ QMap<QString, QString> gogdlEnv()
 	return {{"APPIMAGE_EXTRACT_AND_RUN", "1"}};
 }
 
-QString gogdlTarget()
+struct GogdlSource
 {
-#ifdef Q_OS_LINUX
-	return dataPath("bin/c-gogdl.AppImage");
-#else
-	return dataPath("bin/c-gogdl");
-#endif
-}
+	QString name;
+	QString target;
+	QString asset;
+	QString baseUrl;
+};
 
-QString gogdlAsset()
+QList<GogdlSource> gogdlSources()
 {
-#ifdef Q_OS_LINUX
+	const QString heroicUrl = "https://github.com/Heroic-Games-Launcher/heroic-gogdl/releases/latest/download/";
+	QList<GogdlSource> out;
+#if defined(Q_OS_WIN)
 #if defined(Q_PROCESSOR_ARM_64) || defined(__aarch64__)
-	return "c-gogdl-aarch64.AppImage";
+	out << GogdlSource{"gogdl", dataPath("bin/gogdl.exe"), "gogdl_windows_arm64.exe", heroicUrl};
 #else
-	return "c-gogdl-x86_64.AppImage";
+	out << GogdlSource{"gogdl", dataPath("bin/gogdl.exe"), "gogdl_windows_x86_64.exe", heroicUrl};
+#endif
+#elif defined(Q_OS_MACOS)
+#if defined(Q_PROCESSOR_ARM_64) || defined(__aarch64__)
+	out << GogdlSource{"gogdl", dataPath("bin/gogdl"), "gogdl_macos_arm64", heroicUrl};
+#else
+	out << GogdlSource{"gogdl", dataPath("bin/gogdl"), "gogdl_macos_x86_64", heroicUrl};
 #endif
 #else
-	return {};
+	const QString cGogdlUrl = "https://github.com/javiercplus/c-gogdl/releases/download/latest/";
+#if defined(Q_PROCESSOR_ARM_64) || defined(__aarch64__)
+	out << GogdlSource{"c-gogdl", dataPath("bin/c-gogdl.AppImage"), "c-gogdl-aarch64.AppImage", cGogdlUrl};
+	out << GogdlSource{"gogdl", dataPath("bin/gogdl"), "gogdl_linux_arm64", heroicUrl};
+#else
+	out << GogdlSource{"c-gogdl", dataPath("bin/c-gogdl.AppImage"), "c-gogdl-x86_64.AppImage", cGogdlUrl};
+	out << GogdlSource{"gogdl", dataPath("bin/gogdl"), "gogdl_linux_x86_64", heroicUrl};
 #endif
+#endif
+	return out;
 }
 
 QString findGogdl(const QString &custom)
@@ -311,23 +326,20 @@ QString findGogdl(const QString &custom)
 		// Invalid custom path: fall back to auto-detection
 	}
 
-	return findProgram("c-gogdl", {gogdlTarget(), QDir::homePath() + "/.local/bin/c-gogdl"});
+	for (const auto &source : gogdlSources())
+	{
+		if (auto p = findProgram(source.name, {source.target, QDir::homePath() + "/.local/bin/" + source.name}); !p.isEmpty())
+			return p;
+	}
+	return {};
 }
 
-QString ensureGogdl(const QString &custom, QString *error)
+QString downloadGogdl(const GogdlSource &source, QString *error)
 {
-	const QString asset = gogdlAsset();
-	if (asset.isEmpty())
-	{
-		if (error) *error = QObject::tr("c-gogdl releases are only available for Linux.");
-		return {};
-	}
-	if (auto found = findGogdl(custom); !found.isEmpty()) return found;
+	const QString target = source.target;
+	const QString url = source.baseUrl + source.asset;
 
-	const QString target = gogdlTarget();
-	const QString url = "https://github.com/javiercplus/c-gogdl/releases/download/latest/" + asset;
-
-	QProgressDialog progress(QObject::tr("Downloading c-gogdl..."), QObject::tr("Cancel"), 0, 100, QApplication::activeWindow());
+	QProgressDialog progress(QObject::tr("Downloading %1...").arg(source.name), QObject::tr("Cancel"), 0, 100, QApplication::activeWindow());
 	progress.setWindowTitle(QObject::tr("GOG"));
 	progress.setWindowModality(Qt::WindowModal);
 	progress.setMinimumDuration(0);
@@ -375,8 +387,9 @@ QString ensureGogdl(const QString &custom, QString *error)
 	if (!ok)
 	{
 		if (error) *error = canceled
-			? QObject::tr("c-gogdl download cancelled.")
-			: QObject::tr("Could not download c-gogdl: %1").arg(status && status != 200 ? QString::number(status) : replyError);
+			? QObject::tr("%1 download cancelled.").arg(source.name)
+			: QObject::tr("Could not download %1: %2").arg(source.name,
+				status && status != 200 ? QString::number(status) : replyError);
 		return {};
 	}
 
@@ -384,7 +397,7 @@ QString ensureGogdl(const QString &custom, QString *error)
 	QSaveFile f(target);
 	if (!f.open(QIODevice::WriteOnly) || f.write(data) < 0 || !f.commit())
 	{
-		if (error) *error = QObject::tr("Could not save c-gogdl to %1").arg(target);
+		if (error) *error = QObject::tr("Could not save %1 to %2").arg(source.name, target);
 		return {};
 	}
 #ifdef Q_OS_UNIX
@@ -393,7 +406,23 @@ QString ensureGogdl(const QString &custom, QString *error)
 #endif
 	if (auto found = executableFile(target); !found.isEmpty()) return found;
 
-	if (error) *error = QObject::tr("The downloaded c-gogdl is not executable: %1").arg(target);
+	if (error) *error = QObject::tr("The downloaded %1 is not executable: %2").arg(source.name, target);
+	return {};
+}
+
+QString ensureGogdl(const QString &custom, QString *error)
+{
+	if (auto found = findGogdl(custom); !found.isEmpty()) return found;
+
+	QStringList errors;
+	for (const auto &source : gogdlSources())
+	{
+		QString sourceError;
+		if (auto found = downloadGogdl(source, &sourceError); !found.isEmpty()) return found;
+		if (!sourceError.isEmpty()) errors << sourceError;
+	}
+
+	if (error) *error = errors.join('\n');
 	return {};
 }
 
@@ -937,7 +966,7 @@ Command gogLaunch(const QVariantMap &o, QProcessEnvironment env)
 	if (gogdl.isEmpty())
 	{
 		return {{}, {}, env, downloadError.isEmpty()
-			? QObject::tr("c-gogdl was not found or is not executable. Install c-gogdl or set a valid c-gogdl binary in Preferences > GOG.")
+			? QObject::tr("gogdl was not found or is not executable. Install gogdl or set a valid binary in Preferences > GOG.")
 			: downloadError};
 	}
 	if (installed.path.isEmpty() || !QDir(installed.path).exists())
@@ -1055,7 +1084,7 @@ REGISTER_PLUGIN(gog,
 	.fields = {{"wine", QT_TRANSLATE_NOOP("QObject", "Wine / Proton"), false, wines}, {"prefix", QT_TRANSLATE_NOOP("QObject", "Prefix")}},
 #endif
 	.build = gogLaunch,
-	.settings = {{"gogdir", QT_TRANSLATE_NOOP("QObject", "Games folder (empty = automatic)")}, {"gogdl", QT_TRANSLATE_NOOP("QObject", "c-gogdl binary (empty = auto-download)")}},
+	.settings = {{"gogdir", QT_TRANSLATE_NOOP("QObject", "Games folder (empty = automatic)")}, {"gogdl", QT_TRANSLATE_NOOP("QObject", "gogdl binary (empty = auto-download)")}},
 	.runner = false,
 	.idKey = "gogid",
 	.managed = true,
