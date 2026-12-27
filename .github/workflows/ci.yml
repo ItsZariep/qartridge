@@ -24,11 +24,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ninja-build file \
             libgl1-mesa-dev libegl1-mesa-dev libfontconfig1-dev \
-            libxkbcommon-dev libxkbcommon-x11-0 \
-            libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
-            libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxcb-xkb1 \
-            libsdl2-2.0-0
+            libxkbcommon-dev libsdl2-2.0-0
 
+      # Only used to build. The AppImage runs on the user's Qt.
       - uses: jurplel/install-qt-action@v4
         with:
           version: ${{ env.QT_VERSION }}
@@ -36,29 +34,43 @@ jobs:
 
       - name: Build
         run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_SKIP_RPATH=ON
           cmake --build build
 
       - name: Package AppImage
         env:
-          LDAI_OUTPUT: qartridge-linux-x86_64.AppImage
           APPIMAGE_EXTRACT_AND_RUN: "1"
+          ARCH: x86_64
         run: |
-          base=https://github.com/linuxdeploy
-          curl -fsSLO "$base/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage"
-          curl -fsSLO "$base/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage"
-          chmod +x linuxdeploy*.AppImage
+          mkdir -p AppDir/usr/bin AppDir/usr/lib
+          cp build/qartridge AppDir/usr/bin/
+          cp -L /usr/lib/x86_64-linux-gnu/libSDL2-2.0.so.0 AppDir/usr/lib/
+          cp src/qartridge.desktop AppDir/
+          cp src/qartridge.svg AppDir/applications-games.svg
 
-          export QMAKE="$QT_ROOT_DIR/bin/qmake"
+          cat > AppDir/AppRun <<'EOF'
+          #!/bin/sh
+          here="${APPDIR:-$(dirname "$(readlink -f "$0")")}"
+          bin="$here/usr/bin/qartridge"
 
-          cp src/qartridge.svg applications-games.svg
-          ./linuxdeploy-x86_64.AppImage --appdir AppDir \
-            --executable build/qartridge \
-            --library /usr/lib/x86_64-linux-gnu/libSDL2-2.0.so.0 \
-            --desktop-file src/qartridge.desktop \
-            --icon-file applications-games.svg \
-            --plugin qt \
-            --output appimage
+          if out=$(ldd "$bin" 2>&1) && printf '%s\n' "$out" | grep -q 'not found'; then
+            echo "Qartridge needs Qt 6.8 or newer (Widgets and SVG) from your distribution." >&2
+            printf '%s\n' "$out" | grep 'not found' >&2
+            exit 1
+          fi
+
+          # SDL2 fallback
+          if ! PATH="$PATH:/sbin:/usr/sbin" ldconfig -p 2>/dev/null | grep -qE 'libSDL3\.so|libSDL2-2\.0\.so'; then
+            export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}$here/usr/lib"
+          fi
+
+          exec "$bin" "$@"
+          EOF
+          chmod +x AppDir/AppRun
+
+          curl -fsSLO https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool-x86_64.AppImage
+          ./appimagetool-x86_64.AppImage AppDir qartridge-linux-x86_64.AppImage
 
       - uses: actions/upload-artifact@v7
         with:
