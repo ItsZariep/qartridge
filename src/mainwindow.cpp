@@ -3,6 +3,11 @@
 #include "logs.h"
 
 #include <QCoreApplication>
+#include <QFileInfo>
+#include <QHash>
+#include <QImageReader>
+#include <QTimer>
+#include <QToolButton>
 #include <QPainter>
 #include <QPen>
 #include <QSet>
@@ -10,6 +15,41 @@
 
 // games whose last launch failed
 static QSet<QString> failedGames;
+
+static bool showUninstalled = true;
+
+// artwork scaled down once to the largest size the zoom can show, then reused
+static QPixmap thumbnail(const QString &path, const QSize &max)
+{
+	static QHash<QString, QPair<QString, QPixmap>> cache;
+	const QFileInfo info(path);
+	if (!info.exists())
+	{
+		cache.remove(path);
+		return {};
+	}
+	const QString stamp = QString("%1:%2:%3x%4").arg(info.lastModified().toMSecsSinceEpoch())
+		.arg(info.size()).arg(max.width()).arg(max.height());
+	if (const auto i = cache.constFind(path); i != cache.constEnd() && i->first == stamp) return i->second;
+
+	QImageReader reader(path);
+	const QSize full = reader.size();
+	if (full.width() > max.width() || full.height() > max.height())
+	{
+		reader.setScaledSize(full.scaled(max, Qt::KeepAspectRatio));
+	}
+	const QPixmap pm = QPixmap::fromImage(reader.read());
+	cache.insert(path, {stamp, pm});
+	return pm;
+}
+
+// only resizes the views, the model is left alone
+static void applyZoom(QListView *grid, QAbstractItemView *list, int z, const QString &mode)
+{
+	const QSize s = mode == "grid" ? QSize(z, z * 3 / 2) : mode == "hero" ? QSize(z * 3, z) : QSize(z / 2, z / 2);
+	grid->setIconSize(s); grid->setGridSize(s + QSize(20, 40));
+	list->setIconSize({z / 4, z / 4});
+}
 
 struct TitleDelegate : QStyledItemDelegate
 {
@@ -275,6 +315,8 @@ void MainWindow::compact()
 void MainWindow::fill()
 {
 	const QString p = platforms->currentItem() ? platforms->currentItem()->data(Qt::UserRole).toString() : "";
+	const QModelIndex index = grid->selectionModel()->currentIndex();
+	const QString selected = index.isValid() ? index.siblingAtColumn(0).data(Qt::UserRole + 2).toString() : QString();
 	model.clear(); model.setHorizontalHeaderLabels({tr("Title"), tr("Platform"), tr("Runner")});
 	const auto all = games();
 
@@ -284,6 +326,7 @@ void MainWindow::fill()
 	{
 		auto g = all[n].toMap();
 		if (!p.isEmpty() && g["platform"] != p) continue;
+		if (!showUninstalled && !downloads->contains(g["id"].toString()) && needsInstall(g)) continue;
 		auto *t = new QStandardItem(itemIcon(g), g["title"].toString());
 		if (needsInstall(g)) t->setToolTip(tr("Not installed"));
 
@@ -292,13 +335,20 @@ void MainWindow::fill()
 		model.appendRow({t, new QStandardItem(g["platform"].toString()), new QStandardItem(g["runner"].toString())});
 	}
 
-	const int z = zoom->value();
-	const QSize s = mode == "grid" ? QSize(z, z * 3 / 2) : mode == "hero" ? QSize(z * 3, z) : QSize(z / 2, z / 2);
-	grid->setIconSize(s); grid->setGridSize(s + QSize(20, 40));
-	list->setIconSize({z / 4, z / 4});
+	applyZoom(grid, list, zoom->value(), mode);
+	if (auto *hint = empty->findChild<QLabel *>())
+	{
+		hint->setText(all.isEmpty() ? tr("No games yet") : tr("No games to show"));
+	}
 	views->setCurrentWidget(!model.rowCount() ? empty : mode == "list" ? static_cast<QWidget *>(list) : grid);
-	grid->doItemsLayout(); list->doItemsLayout();
-	grid->viewport()->update(); list->viewport()->update();
+
+	// keep the selection across rebuilds
+	for (int r = 0; !selected.isEmpty() && r < model.rowCount(); ++r)
+	{
+		if (model.item(r)->data(Qt::UserRole + 2).toString() != selected) continue;
+		grid->setCurrentIndex(model.index(r, 0));
+		break;
+	}
 }
 
 const PluginInfo *MainWindow::launcher(const QVariantMap &g) const
@@ -335,7 +385,9 @@ QVariantMap MainWindow::withDefaults(const QVariantMap &g) const
 QIcon MainWindow::itemIcon(const QVariantMap &g) const
 {
 	const QString id = g["id"].toString();
-	const QPixmap pm(dataDir() + "/art/" + id + "_" + (mode == "list" ? "icons" : mode));
+	const QSize max = mode == "grid" ? QSize(256, 384) : mode == "hero" ? QSize(768, 256) : QSize(128, 128);
+	const QPixmap pm = thumbnail(dataDir() + "/art/" + id + "_" + (mode == "list" ? "icons" : mode),
+		max * devicePixelRatioF());
 	const QIcon icon = pm.isNull() ? gameIcon(style()) : QIcon(pm);
 	if (downloads->contains(id)) return progressIcon(downloads->percent(id), icon);
 	return needsInstall(g) ? fadedIcon(icon) : icon;
@@ -1027,6 +1079,7 @@ MainWindow::MainWindow()
 			: problem.isEmpty() ? tr("%1 installed").arg(name) : tr("Download failed: %1").arg(name), 8000);
 		recordDownload(id, name, cancelled ? tr("Cancelled") : problem.isEmpty() ? tr("Completed") : tr("Failed"), problem);
 		updateDownloads();
+		if (!showUninstalled) fill(); // hide it again if it was not installed
 		if (!problem.isEmpty()) QMessageBox::warning(this, name, problem);
 	};
 
@@ -1041,7 +1094,7 @@ MainWindow::MainWindow()
 	setCentralWidget(split);
 	zoom->setRange(64, 256); zoom->setMaximumWidth(160);
 	zoom->setValue(QSettings().value("zoom", 128).toInt());
-	statusBar()->addPermanentWidget(zoom);
+	showUninstalled = QSettings().value("showUninstalled", true).toBool();
 
 	auto *file = menuBar()->addMenu(tr("&File"));
 	file->addAction(tr("&New entry..."), QKeySequence::New, this, [this] { edit(-1); });
@@ -1158,15 +1211,63 @@ MainWindow::MainWindow()
 		{"icons", QT_TRANSLATE_NOOP("MainWindow", "Icons")},
 		{"list", QT_TRANSLATE_NOOP("MainWindow", "List")},
 	};
+
+	const char *modeIcons[] = {"view-grid", "view-preview", "view-list-icons", "view-list-details"};
+	int iconIndex = 0;
+
 	for (const ViewMode &vm : modes)
 	{
 		const QString m = QString::fromLatin1(vm.id);
 		auto *a = view->addAction(tr(vm.label), this, [this, m] { mode = m; fill(); });
 		a->setCheckable(true); a->setChecked(m == mode); group->addAction(a);
+		a->setIcon(QIcon::fromTheme(modeIcons[iconIndex++]));
+		a->setIconVisibleInMenu(false);
 	}
 
-	view->addAction(tr("Zoom in"), QKeySequence::ZoomIn, this, [this] { zoom->setValue(zoom->value() + 16); });
+	view->addSeparator();
+	auto *installedToggle = view->addAction(tr("Show &non-installed"));
+	installedToggle->setCheckable(true); installedToggle->setChecked(showUninstalled);
+	installedToggle->setIcon(QIcon::fromTheme("folder-download"));
+	installedToggle->setIconVisibleInMenu(false);
+	connect(installedToggle, &QAction::toggled, this, [this](bool on)
+	{
+		showUninstalled = on;
+		QSettings().setValue("showUninstalled", on);
+		fill();
+	});
+	view->addSeparator();
+
+	auto *zoomIn = view->addAction(tr("Zoom in"), this, [this] { zoom->setValue(zoom->value() + 16); });
+	auto zoomKeys = QKeySequence::keyBindings(QKeySequence::ZoomIn);
+	if (const QKeySequence equal("Ctrl+="); !zoomKeys.contains(equal)) zoomKeys << equal;
+	zoomIn->setShortcuts(zoomKeys);
 	view->addAction(tr("Zoom out"), QKeySequence::ZoomOut, this, [this] { zoom->setValue(zoom->value() - 16); });
+
+	// Statusbar/View type
+	auto *installedButton = new QToolButton;
+	installedButton->setDefaultAction(installedToggle);
+	installedButton->setAutoRaise(true);
+
+	auto *modeButton = new QToolButton;
+	auto *modeMenu = new QMenu(modeButton);
+	modeMenu->addActions(group->actions());
+	modeButton->setMenu(modeMenu);
+	modeButton->setPopupMode(QToolButton::InstantPopup);
+	modeButton->setAutoRaise(true);
+	auto showMode = [modeButton](const QAction *a)
+	{
+		if (!a) return;
+		modeButton->setIcon(a->icon());
+		modeButton->setText(a->iconText());
+		modeButton->setToolTip(tr("View: %1").arg(a->iconText()));
+	};
+	showMode(group->checkedAction());
+	connect(group, &QActionGroup::triggered, modeButton, showMode);
+
+	statusBar()->addPermanentWidget(installedButton);
+	statusBar()->addPermanentWidget(modeButton);
+	statusBar()->addPermanentWidget(zoom);
+
 	auto *tools = menuBar()->addMenu(tr("&Tools"));
 
 	auto *dataFolder = tools->addAction(tr("&Open data folder"), this, []
@@ -1239,9 +1340,13 @@ MainWindow::MainWindow()
 	menuBar()->setVisible(showMenu);
 	qApp->installEventFilter(this);
 
-	connect(zoom, &QSlider::valueChanged, this, [this] { fill(); });
+	connect(zoom, &QSlider::valueChanged, this, [this](int z) { applyZoom(grid, list, z, mode); });
 	connect(platforms, &QListWidget::currentRowChanged, this, [this] { fill(); });
-	connect(split, &QSplitter::splitterMoved, this, [this] { compact(); });
+	connect(split, &QSplitter::splitterMoved, this, [this]
+	{
+		compact();
+		QSettings().setValue("panelWidth", split->sizes().value(0));
+	});
 
 	platforms->setContextMenuPolicy(Qt::CustomContextMenu);
 	connect(platforms, &QWidget::customContextMenuRequested, this, [this](QPoint pt)
@@ -1257,7 +1362,16 @@ MainWindow::MainWindow()
 	restoreGeometry(s.value("geometry").toByteArray());
 	split->restoreState(s.value("split").toByteArray());
 	list->header()->restoreState(s.value("header").toByteArray());
+	const int panelWidth = s.value("panelWidth", -1).toInt();
 	fillPlatforms();
+
+	if (panelWidth >= 0) QTimer::singleShot(0, this, [this, panelWidth]
+	{
+		const int threshold = QSettings().value("panelIcons", 16).toInt();
+		platforms->setMinimumWidth(panelWidth < threshold ? 40 : threshold);
+		split->setSizes({panelWidth, qMax(0, split->width() - panelWidth)});
+		compact();
+	});
 
 	for (const auto &v : games())
 	{
@@ -1291,6 +1405,7 @@ void MainWindow::closeEvent(QCloseEvent *e)
 	QSettings s;
 	s.setValue("geometry", saveGeometry()); s.setValue("split", split->saveState());
 	s.setValue("header", list->header()->saveState());
+	s.setValue("panelWidth", split->sizes().value(0));
 	s.setValue("menubar", showMenu);
 	s.setValue("mode", mode); s.setValue("zoom", zoom->value());
 	QMainWindow::closeEvent(e);
