@@ -1120,7 +1120,7 @@ MainWindow::MainWindow()
 	auto *quit = file->addAction(tr("E&xit"), QKeySequence::Quit, this, &QWidget::close);
 
 	auto *ed = menuBar()->addMenu(tr("&Edit"));
-	auto *play = ed->addAction(tr("&Launch"), this, [this]
+	auto *play = ed->addAction(tr("&Launch selected"), this, [this]
 	{
 		if (current() < 0) return;
 		const QString id = games()[current()].toMap()["id"].toString();
@@ -1130,11 +1130,11 @@ MainWindow::MainWindow()
 	connect(ed, &QMenu::aboutToShow, this, [this, play]
 	{
 		const auto g = current() < 0 ? QVariantMap() : games()[current()].toMap();
-		play->setText(downloads->contains(g["id"].toString()) ? tr("&Cancel download")
-			: needsInstall(g) ? tr("&Install") : tr("&Launch"));
+		play->setText(downloads->contains(g["id"].toString()) ? tr("&Cancel selected download")
+			: needsInstall(g) ? tr("&Install selected") : tr("&Launch selected"));
 	});
-	ed->addAction(tr("&Edit..."), this, [this] { if (current() >= 0) edit(current()); });
-	ed->addAction(tr("&Remove"), QKeySequence::Delete, this, [this]
+	ed->addAction(tr("&Edit selected..."), this, [this] { if (current() >= 0) edit(current()); });
+	ed->addAction(tr("&Remove selected"), QKeySequence::Delete, this, [this]
 	{
 		const int n = current(); if (n < 0) return;
 		const auto g = games()[n].toMap();
@@ -1190,15 +1190,15 @@ MainWindow::MainWindow()
 		changed();
 	});
 
-	ed->addAction(tr("E&xport..."), this, [this]
+	ed->addAction(tr("E&xport selected..."), this, [this]
 	{
 		const int n = current(); if (n < 0) return;
 		QFile out(QFileDialog::getSaveFileName(this, tr("Export"), tr("entry.json"), tr("JSON (*.json)")));
 		if (out.open(QIODevice::WriteOnly)) out.write(QJsonDocument::fromVariant(games()[n]).toJson());
 	});
-	ed->addAction(tr("Fetch &artwork"), this, [this] { if (current() >= 0) fetchArt(games()[current()].toMap(), true); });
+	ed->addAction(tr("Fetch &artwork for selected"), this, [this] { if (current() >= 0) fetchArt(games()[current()].toMap(), true); });
 	auto *editEnd = ed->addSeparator();
-	ed->addAction(tr("&Preferences..."), this, [this] { prefs(""); });
+	auto *preferences = ed->addAction(tr("&Preferences..."), this, [this] { prefs(""); });
 
 	auto *view = menuBar()->addMenu(tr("&View"));
 	auto *group = new QActionGroup(this);
@@ -1282,15 +1282,33 @@ MainWindow::MainWindow()
 	auto *about = help->addAction(tr("&About"), this, [this] { showAbout(); });
 	help->addAction(tr("About &Qt"), qApp, &QApplication::aboutQt);
 
+	// right click on empty space
+	auto background = [this, ed, preferences](QPoint globalPos)
+	{
+		QMenu popup;
+		for (QAction *a : menuBar()->actions())
+		{
+			if (a == ed->menuAction())
+			{
+				popup.addMenu(a->text())->addAction(preferences);
+			}
+			else
+			{
+				popup.addAction(a);
+			}
+		}
+		popup.exec(globalPos);
+	};
+
 	for (QAbstractItemView *v : {static_cast<QAbstractItemView *>(grid), static_cast<QAbstractItemView *>(list)})
 	{
 		v->setContextMenuPolicy(Qt::CustomContextMenu);
-		connect(v, &QWidget::customContextMenuRequested, this, [v, ed, file](QPoint pt)
+		connect(v, &QWidget::customContextMenuRequested, this, [v, ed, background](QPoint pt)
 		{
 			const auto i = v->indexAt(pt);
 			if (!i.isValid())
 			{
-				file->exec(v->viewport()->mapToGlobal(pt));
+				background(v->viewport()->mapToGlobal(pt));
 				return;
 			}
 			v->setCurrentIndex(i);
@@ -1310,9 +1328,9 @@ MainWindow::MainWindow()
 	views->addWidget(empty);
 	empty->setContextMenuPolicy(Qt::CustomContextMenu);
 	connect(empty, &QWidget::customContextMenuRequested, this,
-		[this, file](QPoint pt)
+		[this, background](QPoint pt)
 		{
-			file->exec(empty->mapToGlobal(pt));
+			background(empty->mapToGlobal(pt));
 		});
 
 	auto *viewEnd = view->addSeparator();
