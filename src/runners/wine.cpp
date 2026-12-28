@@ -36,7 +36,7 @@ static Command wine(const QVariantMap &o, QProcessEnvironment env)
 	{
 		if (pfx.isEmpty())
 		{
-			pfx = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/proton";
+			pfx = dataPath("proton");
 		}
 
 		QDir().mkpath(pfx);

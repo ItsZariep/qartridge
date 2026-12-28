@@ -79,7 +79,7 @@ jobs:
           if-no-files-found: error
 
   windows:
-    name: Windows zip
+    name: Windows zip and installer
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -119,11 +119,24 @@ jobs:
             Sort-Object FullName | Select-Object -Last 1
           Copy-Item "$($crt.FullName)\*.dll" dist/
 
-          Compress-Archive -Path dist/* -DestinationPath qartridge-windows-x64.zip
+      - name: Package zip and installer
+        run: |
+          choco install nsis -y --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cpack --config build/CPackConfig.cmake -C Release -G NSIS -B packages
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType File dist/portable.txt | Out-Null
+          cpack --config build/CPackConfig.cmake -C Release -G ZIP -B packages
 
       - uses: actions/upload-artifact@v7
         with:
-          path: qartridge-windows-x64.zip
+          path: packages/qartridge-windows-x64.zip
+          archive: false
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: packages/qartridge-windows-x64.exe
           archive: false
           if-no-files-found: error
 

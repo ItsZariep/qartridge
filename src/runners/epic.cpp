@@ -1,8 +1,33 @@
 #include "plugin_registry.h"
 
 #include <QCoreApplication>
+#include <QtNetwork>
 
 QStringList wines(); // wine.cpp
+
+static QString legendaryAsset()
+{
+#if defined(Q_OS_WIN) && defined(Q_PROCESSOR_ARM_64)
+	return "legendary_windows_arm64.exe";
+#elif defined(Q_OS_WIN) && defined(Q_PROCESSOR_X86_64)
+	return "legendary_windows_x64.exe";
+#elif defined(Q_OS_LINUX) && defined(Q_PROCESSOR_ARM_64)
+	return "legendary_linux_arm64";
+#elif defined(Q_OS_LINUX) && defined(Q_PROCESSOR_X86_64)
+	return "legendary_linux_x64";
+#else
+	return {};
+#endif
+}
+
+static QString downloadedLegendary()
+{
+#ifdef Q_OS_WIN
+	return dataPath("bin/legendary.exe");
+#else
+	return dataPath("bin/legendary");
+#endif
+}
 
 static QString legendaryBin()
 {
@@ -14,7 +39,94 @@ static QString legendaryBin()
 		"/usr/bin/legendary",
 		"/usr/local/bin/legendary",
 		QDir::homePath() + "/.local/bin/legendary",
+		downloadedLegendary(),
 	});
+}
+
+static QString downloadLegendary(const QString &asset, QString *error)
+{
+	QProgressDialog progress(QObject::tr("Downloading %1...").arg("legendary"), QObject::tr("Cancel"), 0, 100,
+		QApplication::activeWindow());
+	progress.setWindowTitle(QObject::tr("Epic Games"));
+	progress.setWindowModality(Qt::WindowModal);
+	progress.setMinimumDuration(0);
+	progress.setAutoClose(false);
+	progress.setAutoReset(false);
+
+	QNetworkRequest req{QUrl("https://github.com/legendary-gl/legendary/releases/latest/download/" + asset)};
+	req.setTransferTimeout(120000);
+	req.setRawHeader("User-Agent", "Qartridge/" QARTRIDGE_VERSION_STRING);
+	req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+
+	QNetworkAccessManager nam;
+	QNetworkReply *reply = nam.get(req);
+	QEventLoop loop;
+	bool canceled = false;
+
+	QObject::connect(reply, &QNetworkReply::downloadProgress, &loop, [&](qint64 done, qint64 total)
+	{
+		if (total > 0)
+		{
+			progress.setRange(0, 100);
+			progress.setValue(int(done * 100 / total));
+		}
+		else progress.setRange(0, 0);
+	});
+	QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+	QObject::connect(&progress, &QProgressDialog::canceled, &loop, [&]
+	{
+		canceled = true;
+		reply->abort();
+	});
+
+	progress.show();
+	QCoreApplication::processEvents();
+	loop.exec();
+
+	const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+	const QString replyError = reply->errorString();
+	const QByteArray data = reply->readAll();
+	const bool ok = !canceled && reply->error() == QNetworkReply::NoError && status == 200 && data.size() > 10000;
+	reply->deleteLater();
+	progress.close();
+	QCoreApplication::processEvents();
+
+	if (!ok)
+	{
+		*error = canceled
+			? QObject::tr("%1 download cancelled.").arg("legendary")
+			: QObject::tr("Could not download %1: %2").arg("legendary",
+				status && status != 200 ? QString::number(status) : replyError);
+		return {};
+	}
+
+	const QString target = downloadedLegendary();
+	QDir().mkpath(QFileInfo(target).absolutePath());
+	QSaveFile f(target);
+	if (!f.open(QIODevice::WriteOnly) || f.write(data) < 0 || !f.commit())
+	{
+		*error = QObject::tr("Could not save %1 to %2").arg("legendary", target);
+		return {};
+	}
+	// findProgram also sets the executable bit
+	if (auto found = findProgram("legendary", {target}); !found.isEmpty()) return found;
+
+	*error = QObject::tr("The downloaded %1 is not executable: %2").arg("legendary", target);
+	return {};
+}
+
+// finds legendary, downloading it first if this platform allows
+static QString ensureLegendary(QString *error)
+{
+	if (auto found = legendaryBin(); !found.isEmpty()) return found;
+
+	const QString asset = legendaryAsset();
+	if (asset.isEmpty())
+	{
+		*error = "legendary was not found.";
+		return {};
+	}
+	return downloadLegendary(asset, error);
 }
 
 static QString legendaryDir()
@@ -35,11 +147,9 @@ static QJsonObject legendaryUser()
 static Command epic(const QMap<QString, QVariant> &o, QProcessEnvironment env)
 {
 	const QString id = o["epicid"].toString();
-	const QString bin = legendaryBin();
-	if (bin.isEmpty())
-	{
-		return {"sh", {"-c", "echo 'legendary not found in PATH' >&2; exit 1"}, env};
-	}
+	QString error;
+	const QString bin = ensureLegendary(&error);
+	if (bin.isEmpty()) return {{}, {}, env, error};
 
 	QStringList args{ "launch", id };
 
@@ -106,12 +216,8 @@ static QString epicInstalledPath(const QVariantMap &g)
 
 static InstallJob epicInstall(const QVariantMap &g, QString *error)
 {
-	const QString bin = legendaryBin();
-	if (bin.isEmpty())
-	{
-		*error = "legendary was not found.";
-		return {};
-	}
+	const QString bin = ensureLegendary(error);
+	if (bin.isEmpty()) return {};
 	QStringList args{ "-y", "install", g["epicid"].toString(), "--skip-sdl", "--skip-dlcs" };
 	const QString dir = g["epicdir"].toString();
 	if (!dir.isEmpty()) args << "--base-path" << dir;
@@ -129,12 +235,8 @@ static bool epicUninstall(const QVariantMap &g, QString *error)
 static QList<QVariantMap> importEpic(const PluginHost &, QString *error)
 {
 	QList<QVariantMap> out;
-	const QString bin = legendaryBin();
-	if (bin.isEmpty())
-	{
-		*error = "legendary was not found.";
-		return out;
-	}
+	const QString bin = ensureLegendary(error);
+	if (bin.isEmpty()) return out;
 
 	const ProcResult result = runProcess(bin, {"list", "--json"});
 	const QByteArray raw = result.out;
@@ -198,10 +300,11 @@ static bool epicLogin(QWidget *parent)
 	l->addWidget(code);
 	l->addWidget(buttons);
 
-	const QString bin = legendaryBin();
+	QString error;
+	const QString bin = ensureLegendary(&error);
 	if (bin.isEmpty())
 	{
-		urlBox->setPlainText(QObject::tr("Error: legendary binary not found in PATH or fallback locations."));
+		urlBox->setPlainText(error);
 		buttons->button(QDialogButtonBox::Ok)->setEnabled(false);
 		d.resize(560, 240);
 		d.exec();

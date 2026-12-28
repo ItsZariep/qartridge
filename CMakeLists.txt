@@ -25,6 +25,8 @@ add_executable(qartridge
 	${RUNNER_SOURCES}
 )
 
+set_target_properties(qartridge PROPERTIES WIN32_EXECUTABLE TRUE)
+
 # windows ico
 set(APP_ICO "${CMAKE_CURRENT_SOURCE_DIR}/src/qartridge.ico")
 if(WIN32 AND EXISTS "${APP_ICO}")
@@ -40,3 +42,28 @@ qt_add_translations(qartridge
 target_include_directories(qartridge PRIVATE src)
 target_link_libraries(qartridge PRIVATE Qt6::Widgets Qt6::Network)
 target_compile_definitions(qartridge PRIVATE QARTRIDGE_VERSION_STRING="${PROJECT_VERSION}")
+
+# windows packages
+if(WIN32)
+	set(QARTRIDGE_DIST "${CMAKE_CURRENT_SOURCE_DIR}/dist" CACHE PATH "Deployed files to package")
+	install(DIRECTORY "${QARTRIDGE_DIST}/" DESTINATION .)
+
+	set(CPACK_PACKAGE_NAME "Qartridge")
+	set(CPACK_PACKAGE_VENDOR "Qartridge")
+	set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
+	set(CPACK_PACKAGE_FILE_NAME "qartridge-windows-x64")
+	set(CPACK_PACKAGE_INSTALL_DIRECTORY "Qartridge")
+	set(CPACK_PACKAGE_EXECUTABLES "qartridge;Qartridge")
+	set(CPACK_INCLUDE_TOPLEVEL_DIRECTORY OFF)
+	set(CPACK_VERBATIM_VARIABLES ON)
+
+	set(CPACK_NSIS_EXECUTABLES_DIRECTORY ".")
+	set(CPACK_NSIS_INSTALLED_ICON_NAME "qartridge.exe")
+	set(CPACK_NSIS_ENABLE_UNINSTALL_BEFORE_INSTALL ON)
+	if(EXISTS "${APP_ICO}")
+		set(CPACK_NSIS_MUI_ICON "${APP_ICO}")
+		set(CPACK_NSIS_MUI_UNIICON "${APP_ICO}")
+	endif()
+
+	include(CPack)
+endif()

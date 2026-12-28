@@ -1,7 +1,9 @@
 #include "mainwindow.h"
 
+#include <QFile>
 #include <QLibraryInfo>
 #include <QLocale>
+#include <QSettings>
 #include <QTranslator>
 
 int main(int argc, char **argv)
@@ -24,11 +26,11 @@ int main(int argc, char **argv)
 		app.installTranslator(&appTranslator);
 	}
 
-	// carry over the library from the old name
-	const QString targetDir = dataDir();
-	if (!QDir(targetDir).exists())
+	const QString base = QCoreApplication::applicationDirPath();
+	if (QFile::exists(base + "/portable.txt"))
 	{
-		QDir().mkpath(targetDir);
+		QSettings::setDefaultFormat(QSettings::IniFormat);
+		QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, base + "/data");
 	}
 
 	QIcon icon;

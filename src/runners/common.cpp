@@ -2,6 +2,11 @@
 
 QString dataDir()
 {
+	const QString base = QCoreApplication::applicationDirPath();
+	if (QFile::exists(base + "/portable.txt"))
+	{
+		return base + "/data";
+	}
 	return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
 }
 
