@@ -236,9 +236,13 @@ void MainWindow::prefs(const QString &platform, const QString &plugin)
 		forms << new Form(f, val); tabs->addTab(forms.last(), name); return forms.last();
 	};
 
+	QVariantMap appearance = pm;
+	appearance["name"] = platform;
+
 	Form *general = global
 		? page(tr("General"), {{"sgdb", QT_TRANSLATE_NOOP("QObject", "SteamGridDB API key")}, {"panelicons", QT_TRANSLATE_NOOP("QObject", "Icon-only panel below (px)")}}, v)
-		: page(tr("Appearance"), {{"icon", QT_TRANSLATE_NOOP("QObject", "Icon (theme name or file)"), false, themeIcons}}, pm);
+		: page(tr("Appearance"), {{"icon", QT_TRANSLATE_NOOP("QObject", "Icon (theme name or file)"), false, themeIcons},
+			{"name", QT_TRANSLATE_NOOP("QObject", "Platform name")}}, appearance);
 
 	page(tr("Launch defaults"), commonFields(), v);
 
@@ -271,6 +275,8 @@ void MainWindow::prefs(const QString &platform, const QString &plugin)
 
 	if (!run(d, tabs, "dlg/prefs")) return;
 
+	QString renamed;
+
 	// Runners share keys such as "args"
 	QVariantMap out = v;
 	for (auto *f : forms) if (global || f != general)
@@ -299,9 +305,57 @@ void MainWindow::prefs(const QString &platform, const QString &plugin)
 	else
 	{
 		general->save(pm);
+		const QString name = pm.take("name").toString().trimmed();
 		pm["defaults"] = out;
-		plats[platform] = pm;
+
+		auto all = games();
+		QString key = platform;
+		bool merge = false;
+
+
+		if (!name.isEmpty() && name != platform)
+		{
+			for (const auto &v : std::as_const(all))
+			{
+				if (v.toMap()["platform"].toString() == name)
+				{
+					merge = true;
+				}
+			}
+			if (merge && QMessageBox::question(this, tr("Rename platform"),
+				tr("%1 already exists. Move the games of %2 into it? The settings of %1 will be kept.").arg(name, platform),
+				QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+			{
+				return;
+			}
+
+			for (auto &v : all)
+			{
+				auto g = v.toMap();
+				if (g["platform"].toString() != platform) continue;
+				g["platform"] = name;
+				v = g;
+			}
+			db["games"] = all;
+			plats.remove(platform);
+			key = renamed = name;
+		}
+
+		if (!merge) plats[key] = pm;
 		db["platforms"] = plats;
 	}
+
+	// keep the renamed platform selected
+	const bool reselect = !renamed.isEmpty() && platforms->currentItem()
+		&& platforms->currentItem()->data(Qt::UserRole).toString() == platform;
 	changed();
+
+	for (int r = 0; reselect && r < platforms->count(); ++r)
+	{
+		if (platforms->item(r)->data(Qt::UserRole).toString() == renamed)
+		{
+			platforms->setCurrentRow(r);
+			break;
+		}
+	}
 }
