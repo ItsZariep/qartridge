@@ -62,9 +62,24 @@ static QList<int> sortedOrder(const QVariantList &all)
 
 	if (sortPlatform)
 	{
+		QHash<QString, int> platformRank;
+		int rank = 0;
+
+		for (int n : order)
+		{
+			const QString p = text(n, "platform");
+			if (!platformRank.contains(p))
+			{
+				platformRank.insert(p, rank++);
+			}
+		}
+
 		std::stable_sort(order.begin(), order.end(), [&](int a, int b)
 		{
-			return collator.compare(text(a, "platform"), text(b, "platform")) < 0;
+			const int ra = platformRank.value(text(a, "platform"));
+			const int rb = platformRank.value(text(b, "platform"));
+			if (ra != rb) return ra < rb;
+			return false;
 		});
 	}
 	return order;
@@ -95,11 +110,18 @@ static QPixmap thumbnail(const QString &path, const QSize &max)
 	return pm;
 }
 
+constexpr int HeaderRole = Qt::UserRole + 10;
+
 // only resizes the views, the model is left alone
 static void applyZoom(QListView *grid, QAbstractItemView *list, int z, const QString &mode)
 {
 	const QSize s = mode == "grid" ? QSize(z, z * 3 / 2) : mode == "hero" ? QSize(z * 3, z) : QSize(z / 2, z / 2);
-	grid->setIconSize(s); grid->setGridSize(s + QSize(20, 40));
+	grid->setIconSize(s);
+
+	const QSize cell = s + QSize(20, 40);
+	grid->setProperty("cell", cell);
+	grid->setGridSize(grid->property("split").toBool() ? QSize() : cell);
+	grid->doItemsLayout();
 	list->setIconSize({z / 4, z / 4});
 }
 
@@ -114,6 +136,45 @@ struct TitleDelegate : QStyledItemDelegate
 			o->palette.setBrush(QPalette::HighlightedText, c.value<QBrush>());
 		}
 	}
+
+	QSize sizeHint(const QStyleOptionViewItem &o, const QModelIndex &i) const override
+	{
+		if (auto *view = qobject_cast<QListView *>(parent()))
+		{
+			if (i.data(HeaderRole).toBool())
+			{
+				return {view->viewport()->width() - 4, o.fontMetrics.height() + 16};
+			}
+			if (view->property("split").toBool())
+			{
+				return view->property("cell").toSize();
+			}
+		}
+		return QStyledItemDelegate::sizeHint(o, i);
+	}
+
+	void paint(QPainter *p, const QStyleOptionViewItem &o, const QModelIndex &i) const override
+	{
+		if (!i.data(HeaderRole).toBool())
+		{
+			return QStyledItemDelegate::paint(p, o, i);
+		}
+
+		if (i.column() != 0) return;
+
+		p->save();
+		QFont font = o.font;
+		font.setBold(true);
+		p->setFont(font);
+		p->setPen(o.palette.color(QPalette::Active, QPalette::Text));
+
+		const QRect r = o.rect.adjusted(8, 0, -8, 0);
+		QRect text;
+		p->drawText(r, Qt::AlignLeft | Qt::AlignVCenter, i.data().toString(), &text);
+		p->setPen(o.palette.color(QPalette::Active, QPalette::Mid));
+		p->drawLine(text.right() + 10, r.center().y(), r.right(), r.center().y());
+		p->restore();
+	}
 };
 
 static QIcon gameIcon(const QStyle *style)
@@ -127,6 +188,91 @@ static QIcon gameIcon(const QStyle *style)
 
 bool MainWindow::eventFilter(QObject *o, QEvent *e)
 {
+	if (sortPlatform && o == grid && e->type() == QEvent::KeyPress)
+	{
+		auto *k = static_cast<QKeyEvent *>(e);
+		const int key = k->key();
+		const bool nav = key == Qt::Key_Left || key == Qt::Key_Right || key == Qt::Key_Up
+			|| key == Qt::Key_Down || key == Qt::Key_Home || key == Qt::Key_End;
+
+		if (nav && !(k->modifiers() & ~Qt::KeypadModifier))
+		{
+			auto isGame = [this](int r)
+			{
+				return !model.item(r)->data(HeaderRole).toBool();
+			};
+
+			auto rect = [this](int r) { return grid->visualRect(model.index(r, 0)); };
+			const QModelIndex cur = grid->currentIndex();
+			const int count = model.rowCount();
+			int target = -1;
+
+			if (!cur.isValid() || !isGame(cur.row()) || key == Qt::Key_Home || key == Qt::Key_End)
+			{
+				const int step = key == Qt::Key_End ? -1 : 1;
+				for (int r = step > 0 ? 0 : count - 1; r >= 0 && r < count; r += step)
+				{
+					if (isGame(r))
+					{
+						target = r;
+						break;
+					}
+				}
+			}
+			else if (key == Qt::Key_Left || key == Qt::Key_Right)
+			{
+				const int step = key == Qt::Key_Right ? 1 : -1;
+				for (int r = cur.row() + step; r >= 0 && r < count; r += step)
+				{
+					if (isGame(r))
+					{
+						target = r;
+						break;
+					}
+				}
+			}
+			else
+			{
+				const QRect from = rect(cur.row());
+				const int dir = key == Qt::Key_Down ? 1 : -1;
+				int bestY = 0, bestX = 0;
+
+				for (int r = 0; r < count; ++r)
+				{
+					if (!isGame(r)) continue;
+
+					const int dy = (rect(r).top() - from.top()) * dir;
+					const int dx = qAbs(rect(r).center().x() - from.center().x());
+
+					if (dy <= 0) continue;
+
+					if (target < 0 || dy < bestY || (dy == bestY && dx < bestX))
+					{
+						target = r; bestY = dy; bestX = dx;
+					}
+				}
+			}
+
+			if (target >= 0)
+			{
+				grid->setCurrentIndex(model.index(target, 0));
+
+				// reveal the section title when entering its first row
+				int first = target;
+				while (first > 0 && isGame(first - 1) && rect(first - 1).top() == rect(target).top())
+				{
+					--first;
+				}
+				if (first > 0 && !isGame(first - 1))
+				{
+					grid->scrollTo(model.index(first - 1, 0));
+				}
+				grid->scrollTo(model.index(target, 0));
+			}
+			return true;
+		}
+	}
+
 	// Ctrl+Tab navigation
 	if (e->type() == QEvent::KeyPress && o->isWindowType() && isActiveWindow() && !QApplication::activePopupWidget())
 	{
@@ -163,7 +309,10 @@ bool MainWindow::eventFilter(QObject *o, QEvent *e)
 int MainWindow::current() const
 {
 	auto i = list->selectionModel()->currentIndex();
-	return i.isValid() ? i.siblingAtColumn(0).data(Qt::UserRole + 1).toInt() : -1;
+	if (!i.isValid()) return -1;
+
+	const QVariant n = i.siblingAtColumn(0).data(Qt::UserRole + 1);
+	return n.isValid() ? n.toInt() : -1;
 }
 
 void MainWindow::store()
@@ -241,11 +390,34 @@ void MainWindow::fill()
 
 	if (sgdb) sgdb->setMode(mode);
 
+	const bool sections = sortPlatform && p.isEmpty();
+	QString section;
+	bool split = false;
+
 	for (int n : sortedOrder(all))
 	{
 		auto g = all[n].toMap();
 		if (!p.isEmpty() && g["platform"] != p) continue;
 		if (!showUninstalled && !downloads->contains(g["id"].toString()) && needsInstall(g)) continue;
+
+		const QString platform = g["platform"].toString();
+		if (sections && (!split || section.compare(platform, Qt::CaseInsensitive) != 0))
+		{
+			section = platform;
+			split = true;
+			QList<QStandardItem *> row{new QStandardItem(platform.isEmpty() ? tr("No platform") : platform),
+				new QStandardItem, new QStandardItem};
+
+			for (auto *item : row)
+			{
+				item->setFlags(Qt::NoItemFlags);
+			}
+
+			row[0]->setData(true, HeaderRole);
+			model.appendRow(row);
+			list->setFirstColumnSpanned(model.rowCount() - 1, {}, true);
+		}
+
 		auto *t = new QStandardItem(itemIcon(g), g["title"].toString());
 		if (needsInstall(g)) t->setToolTip(tr("Not installed"));
 
@@ -254,6 +426,7 @@ void MainWindow::fill()
 		model.appendRow({t, new QStandardItem(g["platform"].toString()), new QStandardItem(g["runner"].toString())});
 	}
 
+	grid->setProperty("split", split);
 	applyZoom(grid, list, zoom->value(), mode);
 	if (auto *hint = empty->findChild<QLabel *>())
 	{
@@ -696,6 +869,8 @@ MainWindow::MainWindow()
 	grid->setModel(&model); list->setModel(&model); list->setSelectionModel(grid->selectionModel());
 	grid->setViewMode(QListView::IconMode); grid->setResizeMode(QListView::Adjust);
 	grid->setMovement(QListView::Static); grid->setWordWrap(true);
+	grid->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+	grid->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 	list->setRootIsDecorated(false);
 	grid->setItemDelegate(new TitleDelegate(grid));
 	list->setItemDelegate(new TitleDelegate(list));
