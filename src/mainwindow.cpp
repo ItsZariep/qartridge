@@ -443,6 +443,49 @@ void MainWindow::fill()
 	}
 }
 
+void MainWindow::reveal(const QList<QVariantMap> &added)
+{
+	if (added.isEmpty()) return;
+
+	QString platform = added.first()["platform"].toString();
+	QSet<QString> ids;
+
+	for (const auto &g : added)
+	{
+		ids << g["id"].toString();
+		if (g["platform"].toString() != platform)
+		{
+			platform.clear();
+		}
+	}
+
+	for (int r = 0; r < platforms->count(); ++r)
+	{
+		if (platforms->item(r)->data(Qt::UserRole).toString() != platform) continue;
+		platforms->setCurrentRow(r); // rebuilds the view if tab changes
+		break;
+	}
+
+	for (int r = 0; r < model.rowCount(); ++r)
+	{
+		if (!ids.contains(model.item(r)->data(Qt::UserRole + 2).toString())) continue;
+
+		auto *view = mode == "list" ? static_cast<QAbstractItemView *>(list) : grid;
+		const QPersistentModelIndex index = model.index(r, 0);
+		view->setCurrentIndex(index);
+		view->setFocus();
+
+		QTimer::singleShot(0, view, [view, index]
+		{
+			if (index.isValid())
+			{
+				view->scrollTo(index, QAbstractItemView::PositionAtCenter);
+			}
+		});
+		break;
+	}
+}
+
 const PluginInfo *MainWindow::launcher(const QVariantMap &g) const
 {
 	const PluginInfo *source = sourcePlugin(g);
@@ -769,19 +812,8 @@ void MainWindow::pick(const QList<QVariantMap> &found)
 		}
 
 	changed();
-	if (!added.isEmpty())
-	{
-		// Make sure imported games are visible even if a platform filter was active
-		for (int r = 0; r < platforms->count(); ++r)
-		{
-			if (platforms->item(r)->data(Qt::UserRole).toString().isEmpty())
-			{
-				platforms->setCurrentRow(r);
-				break;
-			}
-		}
-		fill();
-	}
+	reveal(added);
+
 	for (auto &g : added)
 	{
 		fetchArt(g, false);
@@ -950,7 +982,13 @@ MainWindow::MainWindow()
 		box.button(QMessageBox::Yes)->setText(tr("Import"));
 		box.button(QMessageBox::No)->setText(tr("Cancel"));
 		box.setDetailedText(QJsonDocument::fromVariant(g).toJson());
-		if (box.exec() == QMessageBox::Yes) { g["id"] = add(g); changed(); fetchArt(g, false); }
+		if (box.exec() == QMessageBox::Yes)
+		{
+			g["id"] = add(g);
+			changed();
+			reveal({g});
+			fetchArt(g, false);
+		}
 	});
 
 	auto *quit = file->addAction(tr("E&xit"), QKeySequence::Quit, this, &QWidget::close);

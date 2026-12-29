@@ -218,7 +218,13 @@ void MainWindow::edit(int n)
 		}
 	}
 	changed();
-	if (n < 0) { g["id"] = id; fetchArt(g, false); }
+
+	if (n < 0)
+	{
+		g["id"] = id;
+		reveal({g});
+		fetchArt(g, false);
+	}
 }
 
 void MainWindow::prefs(const QString &platform, const QString &plugin)

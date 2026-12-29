@@ -33,6 +33,7 @@ public:
 	void fillPlatforms();
 	void compact();
 	void fill();
+	void reveal(const QList<QVariantMap> &added);
 
 	Downloader *downloads = nullptr;
 	const PluginInfo *launcher(const QVariantMap &g) const;
