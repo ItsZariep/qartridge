@@ -17,10 +17,12 @@ file(GLOB RUNNER_SOURCES CONFIGURE_DEPENDS
 )
 
 add_executable(qartridge
+	src/downloader.cpp
 	src/gamepad.cpp
 	src/logs.cpp
 	src/main.cpp
 	src/mainwindow.cpp
+	src/settings.cpp
 	src/sgdb.cpp
 	${RUNNER_SOURCES}
 )

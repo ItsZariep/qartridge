@@ -85,6 +85,11 @@ ProcResult runProcess(const QString &program, const QStringList &args, int timeo
 	return r;
 }
 
+QIcon namedIcon(const QString &s)
+{
+	return QFile::exists(s) ? QIcon(s) : QIcon::fromTheme(s);
+}
+
 QWidget *accountPanel(const AuthHooks &auth)
 {
 	auto *w = new QWidget;
@@ -110,6 +115,7 @@ QWidget *accountPanel(const AuthHooks &auth)
 	refresh();
 	return w;
 }
+
 
 QIcon progressIcon(int percent, const QIcon &base)
 {
@@ -168,199 +174,4 @@ QIcon fadedIcon(const QIcon &icon)
 	p.drawPixmap(0, 0, source);
 	p.end();
 	return QIcon(pm);
-}
-
-void Downloader::add(const QString &id, const Maker &make)
-{
-	if (contains(id)) return;
-	queue << qMakePair(id, make);
-	if (changed) changed(id);
-	next();
-}
-
-bool Downloader::contains(const QString &id) const
-{
-	if (id == current) return !id.isEmpty();
-	for (const auto &q : queue)
-	{
-		if (q.first == id) return true;
-	}
-	return false;
-}
-
-QStringList Downloader::ids() const
-{
-	QStringList out;
-	if (!current.isEmpty()) out << current;
-	for (const auto &q : queue) out << q.first;
-	return out;
-}
-
-bool Downloader::canPause(const QString &id) const
-{
-	if (!isRunning(id)) return contains(id);
-#ifdef Q_OS_UNIX
-	return !cancelled && process && process->processId() > 0;
-#else
-	return false;
-#endif
-}
-
-void Downloader::setPaused(const QString &id, bool on)
-{
-	if (!canPause(id) || isPaused(id) == on) return;
-	if (isRunning(id))
-	{
-#ifdef Q_OS_UNIX
-		::kill(-pid_t(process->processId()), on ? SIGSTOP : SIGCONT);
-		paused = on;
-#endif
-	}
-	else if (on) held.insert(id);
-	else held.remove(id);
-
-	if (changed) changed(id);
-	if (!on) next();
-}
-
-void Downloader::next()
-{
-	if (!current.isEmpty()) return;
-	int index = 0; // first job that is not held
-	while (index < queue.size() && held.contains(queue[index].first)) ++index;
-	if (index == queue.size()) return;
-	const auto [id, make] = queue.takeAt(index);
-
-	current = id; value = 0;
-	cancelled = false;
-	paused = false;
-	output.clear();
-	if (logFile)
-	{
-		log.setFileName(logFile(id));
-		if (!log.open(QIODevice::WriteOnly | QIODevice::Append)) log.setFileName({});
-	}
-	if (changed) changed(id);
-
-	QString error;
-	const InstallJob job = make(&error);
-	finish = job.finish;
-	if (cancelled || job.program.isEmpty()) return end(error);
-
-	process = new QProcess(this);
-	process->setProcessChannelMode(QProcess::MergedChannels);
-	auto env = QProcessEnvironment::systemEnvironment();
-	env.insert("PYTHONUNBUFFERED", "1");
-	for (auto i = job.env.begin(); i != job.env.end(); ++i) env.insert(i.key(), i.value());
-	process->setProcessEnvironment(env);
-#ifdef Q_OS_UNIX
-	process->setChildProcessModifier([] { ::setpgid(0, 0); });
-#endif
-
-	connect(process, &QProcess::readyRead, this, [this] { drain(); });
-	connect(process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError e)
-	{
-		if (e == QProcess::FailedToStart) end(process->errorString());
-	});
-	connect(process, &QProcess::finished, this, [this](int code, QProcess::ExitStatus status)
-	{
-		drain();
-		const bool ok = status == QProcess::NormalExit && code == 0;
-		end(ok ? QString() : "Download failed:\n" + QString::fromUtf8(output).trimmed().right(600));
-	});
-	process->start(job.program, job.args);
-}
-
-void Downloader::drain()
-{
-	const QByteArray chunk = process->readAll();
-	if (chunk.isEmpty()) return;
-	if (log.isOpen()) { log.write(chunk); log.flush(); }
-	output = (output + chunk).right(4096);
-	static const QRegularExpression re("progress:\\s*([0-9]+(?:\\.[0-9]+)?)",
-		QRegularExpression::CaseInsensitiveOption);
-	auto m = re.globalMatch(QString::fromUtf8(chunk));
-	const int before = value;
-	while (m.hasNext()) value = qBound(0, int(m.next().captured(1).toDouble()), 100);
-	if (value != before && changed) changed(current);
-}
-
-void Downloader::end(const QString &error)
-{
-	const QString id = current;
-	const bool stopped = cancelled;
-	if (finish) finish(error.isEmpty() && !stopped);
-	finish = {};
-	if (log.isOpen())
-	{
-		const QString result = stopped ? QString("Cancelled") : error.isEmpty() ? QString("Finished") : error.section('\n', 0, 0).remove(QRegularExpression(":$"));
-		log.write("[qartridge] " + result.toUtf8() + "\n");
-		log.close();
-	}
-	if (process) process->deleteLater();
-	process = nullptr;
-	current.clear();
-	paused = false;
-	QTimer::singleShot(0, this, [this] { next(); });
-	if (done) done(id, stopped ? QString() : error, stopped);
-}
-
-void Downloader::interrupt(QProcess *p)
-{
-#ifdef Q_OS_UNIX
-	const qint64 pid = p->processId();
-	if (pid <= 0) return;
-	::kill(-pid_t(pid), SIGINT);
-	::kill(-pid_t(pid), SIGCONT); // a paused group cannot act on SIGINT until resumed
-
-	// force whatever is left in the group
-	QTimer::singleShot(5000, qApp, [pid] { ::kill(-pid_t(pid), SIGKILL); });
-#else
-	p->kill();
-#endif
-}
-
-void Downloader::cancel(const QString &id)
-{
-	if (id == current)
-	{
-		cancelled = true;
-		paused = false;
-		if (process) interrupt(process);
-		return;
-	}
-	for (int i = 0; i < queue.size(); ++i)
-	{
-		if (queue[i].first != id) continue;
-		queue.removeAt(i);
-		held.remove(id);
-		if (done) done(id, {}, true);
-		return;
-	}
-}
-
-void Downloader::stopAll()
-{
-	queue.clear();
-	held.clear();
-	paused = false;
-	if (!process) return;
-	process->disconnect(this);
-	const qint64 pid = process->processId();
-	interrupt(process);
-	process->waitForFinished(3000);
-#ifdef Q_OS_UNIX
-	if (pid > 0) ::kill(-pid_t(pid), SIGKILL);
-#endif
-	if (process->state() != QProcess::NotRunning)
-	{
-		process->kill();
-		process->waitForFinished(1000);
-	}
-	if (finish) finish(false);
-	finish = {};
-	delete process;
-	process = nullptr;
-	log.close();
-	current.clear();
 }

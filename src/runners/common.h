@@ -28,6 +28,7 @@ QString findProgram(const QString &name, const QStringList &fallbacks = {});
 ProcResult runProcess(const QString &program, const QStringList &args, int timeoutMs = 60000,
 	const QMap<QString, QString> &env = {});
 
+QIcon namedIcon(const QString &s);
 QIcon progressIcon(int percent, const QIcon &base = {});
 
 // Faded version of an icon, for non-installed entries
@@ -47,6 +48,8 @@ class Downloader : public QObject
 {
 public:
 	using Maker = std::function<InstallJob(QString *error)>;
+	// bytes and bytes per second
+	struct Progress { qint64 done = 0, total = 0; double speed = 0; };
 	std::function<void(const QString &id)> changed; // queued, started or new percentage
 	// error is empty on success and when cancelled
 	std::function<void(const QString &id, const QString &error, bool cancelled)> done;
@@ -62,6 +65,7 @@ public:
 	void cancel(const QString &id);
 	void stopAll();
 
+	Progress progress(const QString &id) const; // the running or last finished job
 	QStringList ids() const; // running job first, then the queue
 	bool isRunning(const QString &id) const { return !id.isEmpty() && id == current; }
 	bool isPaused(const QString &id) const { return isRunning(id) ? paused : held.contains(id); }
@@ -72,12 +76,23 @@ private:
 	void next();
 	void drain(); // read pending output of the running job
 	void end(const QString &error);
+	void parseLines(const QByteArray &chunk);
+	void parseLine(const QString &line);
+	void sample();
 	void interrupt(QProcess *p);
 
 	QList<QPair<QString, Maker>> queue;
 	QString current;
 	QProcess *process = nullptr;
 	QByteArray output;
+	QByteArray partial; // unfinished line
+	Progress stats;
+	QString statsId; // job that stats belong to
+	QList<QPair<qint64, qint64>> samples; // time in ms, bytes
+	QElapsedTimer clock;
+	bool sizeSeen = false;
+	double reportedSpeed = 0;
+	qint64 reportedAt = 0;
 	QFile log;
 	std::function<void(bool)> finish;
 	int value = 0;
