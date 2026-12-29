@@ -2,7 +2,10 @@
 #include "gamepad.h"
 #include "logs.h"
 
+#include <QCollator>
 #include <QCoreApplication>
+#include <QDateTime>
+#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QHash>
 #include <QImageReader>
@@ -13,10 +16,59 @@
 #include <QSet>
 #include <QStyledItemDelegate>
 
+#include <algorithm>
+
 // games whose last launch failed
 static QSet<QString> failedGames;
 
 static bool showUninstalled = true;
+
+static QString sortKey = "added";
+static bool sortReverse = false;
+static bool sortPlatform = false;
+
+// display order
+static QList<int> sortedOrder(const QVariantList &all)
+{
+	QList<int> order;
+	for (int n = 0; n < all.size(); ++n) order << n;
+
+	QCollator collator;
+	collator.setCaseSensitivity(Qt::CaseInsensitive);
+	collator.setNumericMode(true);
+	auto text = [&](int n, const char *key) { return all[n].toMap()[key].toString(); };
+	auto number = [&](int n, const char *key) { return all[n].toMap()[key].toLongLong(); };
+
+	if (sortKey != "added")
+	{
+		std::stable_sort(order.begin(), order.end(), [&](int a, int b)
+		{
+			if (sortKey == "played")
+			{
+				return number(a, "lastPlayed") > number(b, "lastPlayed");
+			}
+			if (sortKey == "most")
+			{
+				return number(a, "playtime") > number(b, "playtime");
+			}
+			return collator.compare(text(a, "title"), text(b, "title")) < 0;
+		});
+	}
+
+	if (sortReverse)
+	{
+		std::reverse(order.begin(), order.end());
+	}
+
+	if (sortPlatform)
+	{
+		std::stable_sort(order.begin(), order.end(), [&](int a, int b)
+		{
+			return collator.compare(text(a, "platform"), text(b, "platform")) < 0;
+		});
+	}
+	return order;
+}
 
 // artwork scaled down once to the largest size the zoom can show, then reused
 static QPixmap thumbnail(const QString &path, const QSize &max)
@@ -189,7 +241,7 @@ void MainWindow::fill()
 
 	if (sgdb) sgdb->setMode(mode);
 
-	for (int n = 0; n < all.size(); ++n)
+	for (int n : sortedOrder(all))
 	{
 		auto g = all[n].toMap();
 		if (!p.isEmpty() && g["platform"] != p) continue;
@@ -357,6 +409,23 @@ void MainWindow::launch()
 	const QString dir = managed ? QString() : QFileInfo(g["target"].toString()).absolutePath();
 	const QString post = o["post"].toString();
 
+	// saves when it was last played and session length
+	auto record = [this, id](qint64 seconds)
+	{
+		auto all = games();
+		for (auto &v : all)
+		{
+			auto entry = v.toMap();
+			if (entry["id"] != id) continue;
+			entry["lastPlayed"] = QDateTime::currentMSecsSinceEpoch();
+			entry["playtime"] = entry["playtime"].toLongLong() + seconds;
+			v = entry; db["games"] = all;
+			store();
+			if (sortKey == "played" || sortKey == "most") fill();
+			return;
+		}
+	};
+
 	const QString log = Logs::create(g["title"].toString());
 	Logs::write(log, "Launching: " + (QStringList{c.program} + c.args).join(' '));
 
@@ -368,10 +437,14 @@ void MainWindow::launch()
 		p->setStandardOutputFile(log, QIODevice::Append);
 
 		auto done = [=] { p->deleteLater(); step(post, c.env, log, [] {}); };
+		QElapsedTimer timer; timer.start();
+		connect(p, &QProcess::started, this, [=] { record(0); });
 		connect(p, &QProcess::finished, this, [=](int code, QProcess::ExitStatus status)
 		{
 			Logs::write(log, status == QProcess::NormalExit
 				? "Exited with code " + QString::number(code) : QString("The process crashed or was killed"));
+			// not while the launcher itself is closing
+			if (isVisible()) record(timer.elapsed() / 1000);
 			if (status != QProcess::NormalExit || code != 0) markFailed();
 			done();
 		});
@@ -823,6 +896,48 @@ MainWindow::MainWindow()
 		QSettings().setValue("showUninstalled", on);
 		fill();
 	});
+
+	sortKey = QSettings().value("sort", "added").toString();
+	sortReverse = QSettings().value("sortReverse", false).toBool();
+	sortPlatform = QSettings().value("sortPlatform", false).toBool();
+
+	auto *sortMenu = view->addMenu(tr("&Sort by"));
+	auto *sortGroup = new QActionGroup(this);
+
+	struct SortMode { const char *id; const char *label; };
+	const SortMode sorts[] = {
+		{"name", QT_TRANSLATE_NOOP("MainWindow", "Name")},
+		{"played", QT_TRANSLATE_NOOP("MainWindow", "Last played")},
+		{"most", QT_TRANSLATE_NOOP("MainWindow", "Most played")},
+		{"added", QT_TRANSLATE_NOOP("MainWindow", "Date added")},
+	};
+
+	for (const SortMode &sm : sorts)
+	{
+		const QString key = QString::fromLatin1(sm.id);
+		auto *a = sortMenu->addAction(tr(sm.label), this, [this, key]
+		{
+			sortKey = key;
+			QSettings().setValue("sort", key);
+			fill();
+		});
+		a->setCheckable(true); a->setChecked(key == sortKey); sortGroup->addAction(a);
+	}
+	sortMenu->addSeparator();
+
+	auto addSortToggle = [this, sortMenu](const QString &text, const QString &setting, bool *value)
+	{
+		auto *a = sortMenu->addAction(text);
+		a->setCheckable(true); a->setChecked(*value);
+		connect(a, &QAction::toggled, this, [this, setting, value](bool on)
+		{
+			*value = on;
+			QSettings().setValue(setting, on);
+			fill();
+		});
+	};
+	addSortToggle(tr("&Reverse order"), "sortReverse", &sortReverse);
+	addSortToggle(tr("Split by &platform"), "sortPlatform", &sortPlatform);
 	view->addSeparator();
 
 	auto *zoomIn = view->addAction(tr("Zoom in"), this, [this] { zoom->setValue(zoom->value() + 16); });
@@ -835,6 +950,19 @@ MainWindow::MainWindow()
 	auto *installedButton = new QToolButton;
 	installedButton->setDefaultAction(installedToggle);
 	installedButton->setAutoRaise(true);
+
+	auto *sortButton = new QToolButton;
+	sortButton->setMenu(sortMenu);
+	sortButton->setPopupMode(QToolButton::InstantPopup);
+	sortButton->setAutoRaise(true);
+	sortButton->setIcon(QIcon::fromTheme("view-sort-ascending"));
+	sortButton->setText(tr("Sort"));
+	auto showSort = [sortButton, sortGroup]
+	{
+		if (const QAction *a = sortGroup->checkedAction()) sortButton->setToolTip(tr("Sort by: %1").arg(a->iconText()));
+	};
+	showSort();
+	connect(sortGroup, &QActionGroup::triggered, sortButton, showSort);
 
 	auto *modeButton = new QToolButton;
 	auto *modeMenu = new QMenu(modeButton);
@@ -853,6 +981,7 @@ MainWindow::MainWindow()
 	connect(group, &QActionGroup::triggered, modeButton, showMode);
 
 	statusBar()->addPermanentWidget(installedButton);
+	statusBar()->addPermanentWidget(sortButton);
 	statusBar()->addPermanentWidget(modeButton);
 	statusBar()->addPermanentWidget(zoom);
 

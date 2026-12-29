@@ -169,6 +169,19 @@ void MainWindow::edit(int n)
 	tabs->addTab(artPage(g["id"].toString(), art), tr("Artwork"));
 	if (!run(d, tabs, "dlg/game") || title->text().isEmpty()) return;
 
+	all = games();
+	if (n >= 0)
+	{
+		const auto latest = all[n].toMap();
+		for (const QString &key : {"lastPlayed", "playtime"})
+		{
+			if (latest.contains(key))
+			{
+				g[key] = latest[key];
+			}
+		}
+	}
+
 	g["title"] = title->text();
 	g["target"] = target->text();
 	g["runner"] = runner->currentData();
