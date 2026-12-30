@@ -43,6 +43,44 @@ struct InstallJob
 	std::function<void(bool ok)> finish = {}; // record the result
 };
 
+// One command run by the store panel
+struct CliCall
+{
+	QString program;
+	QStringList args;
+	QMap<QString, QString> env = {};
+	std::function<QString(bool ok, const QByteArray &out, const QByteArray &log)> finish = {};
+};
+
+struct DlcEntry
+{
+	QString id, title;
+	bool installed = false;
+};
+
+enum class SyncMode { Both, Download, Upload };
+
+struct SaveState
+{
+	QString dir, name, timestamp;
+};
+
+// What a store provides to the shared DLC / cloud save panel
+struct StoreOps
+{
+	QString idKey; // "epicid", "gogid"
+	bool namedSaves = false; // the cloud location has a name
+	std::function<QString(const QVariantMap &)> installedPath;
+	std::function<QList<DlcEntry>(const QVariantMap &, QString *error)> dlcs;
+	std::function<QList<CliCall>(const QVariantMap &, const QList<DlcEntry> &current,
+		const QSet<QString> &wanted, QString *error)> applyDlc;
+	std::function<CliCall(const QVariantMap &, const SaveState &, SyncMode, bool force, QString *error)> sync;
+};
+
+// gameId preselects a library entry
+QWidget *storePanel(const StoreOps &ops, const QString &gameId = {});
+void showStoreDialog(QWidget *parent, const StoreOps &ops, const QString &gameId);
+
 // Runs install jobs one at a time
 class Downloader : public QObject
 {

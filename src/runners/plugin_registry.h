@@ -42,6 +42,8 @@ struct AuthHooks
 	std::function<QString()> user = {};
 	std::function<bool(QWidget *)> login = {};
 	std::function<void()> logout = {};
+	// extra content under the account row
+	std::function<QWidget *()> manage = {};
 };
 
 using Builder = std::function<Command(const QVariantMap &, QProcessEnvironment)>;

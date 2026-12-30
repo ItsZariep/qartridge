@@ -232,6 +232,86 @@ static bool epicUninstall(const QVariantMap &g, QString *error)
 	return false;
 }
 
+static QList<DlcEntry> epicDlcs(const QVariantMap &g, QString *error)
+{
+	QList<DlcEntry> out;
+	const QString bin = ensureLegendary(error);
+	if (bin.isEmpty()) return out;
+
+	const ProcResult list = runProcess(bin, {"list", "--json"}, 180000);
+	const ProcResult have = runProcess(bin, {"list-installed", "--json"});
+	if (!list.ok || !have.ok)
+	{
+		*error = "legendary could not list DLC:\n" + QString::fromUtf8(list.ok ? have.err : list.err).right(600);
+		return out;
+	}
+
+	QSet<QString> installed;
+	for (const auto &v : QJsonDocument::fromJson(have.out).array())
+	{
+		installed << v.toObject()["app_name"].toString();
+	}
+
+	for (const auto &v : QJsonDocument::fromJson(list.out).array())
+	{
+		const QJsonObject game = v.toObject();
+		if (game["app_name"].toString() != g["epicid"].toString()) continue;
+		for (const auto &d : game["dlcs"].toArray())
+		{
+			const QJsonObject dlc = d.toObject();
+			const QString id = dlc["app_name"].toString();
+			if (id.isEmpty()) continue;
+			out << DlcEntry{id, dlc["app_title"].toString(id), installed.contains(id)};
+		}
+	}
+	return out;
+}
+
+static QList<CliCall> epicApplyDlc(const QVariantMap &, const QList<DlcEntry> &current,
+	const QSet<QString> &wanted, QString *error)
+{
+	QList<CliCall> calls;
+	const QString bin = ensureLegendary(error);
+	if (bin.isEmpty()) return calls;
+
+	for (const auto &e : current)
+	{
+		if (e.installed && !wanted.contains(e.id))
+		{
+			calls << CliCall{bin, {"-y", "uninstall", e.id}};
+		}
+		else if (!e.installed && wanted.contains(e.id))
+		{
+			calls << CliCall{bin, {"-y", "install", e.id, "--skip-sdl"}};
+		}
+	}
+	return calls;
+}
+
+static CliCall epicSync(const QVariantMap &g, const SaveState &state, SyncMode mode, bool force, QString *error)
+{
+	const QString bin = ensureLegendary(error);
+	if (bin.isEmpty()) return {};
+
+	QStringList args{"-y", "sync-saves", g["epicid"].toString(), "--save-path", state.dir};
+	if (mode == SyncMode::Download)
+	{
+		args << "--skip-upload";
+		if (force) args << "--force-download";
+	}
+	else if (mode == SyncMode::Upload)
+	{
+		args << "--skip-download";
+		if (force) args << "--force-upload";
+	}
+	return {bin, args};
+}
+
+static StoreOps epicStore()
+{
+	return {"epicid", false, epicInstalledPath, epicDlcs, epicApplyDlc, epicSync};
+}
+
 static QList<QVariantMap> importEpic(const PluginHost &, QString *error)
 {
 	QList<QVariantMap> out;
@@ -375,7 +455,12 @@ REGISTER_PLUGIN(epic,
 		.user = [] { return legendaryUser()["displayName"].toString(); },
 		.login = epicLogin,
 		.logout = [] { runProcess(legendaryBin(), {"auth", "--delete"}, 30000); },
+		.manage = [] { return storePanel(epicStore()); },
 	},
+
+	.actions = {{MenuId::Edit, QT_TRANSLATE_NOOP("QObject", "DLC && cloud saves..."),
+		[](const PluginHost &host, const QVariantMap &g) { showStoreDialog(host.window, epicStore(), g["id"].toString()); },
+		[](const QVariantMap &g) { return !g["epicid"].toString().isEmpty(); }}},
 	.install = epicInstall,
 	.installedPath = epicInstalledPath,
 	.uninstall = epicUninstall)

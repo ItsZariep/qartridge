@@ -134,11 +134,7 @@ bool ensureFresh(Account &a)
 
 QString fetchUsername(Account &a)
 {
-	QNetworkRequest req{QUrl("https://users.gog.com/users/" + a.userId)};
-	req.setTransferTimeout(30000);
-	req.setRawHeader("User-Agent", "Qartridge/" QARTRIDGE_VERSION_STRING);
-	req.setRawHeader("Authorization", "Bearer " + a.accessToken.toUtf8());
-	const Response r = request(req);
+	const Response r = request(apiRequest("https://users.gog.com/users/" + a.userId, a.accessToken));
 	if (r.status != 200) return {};
 
 	const QString name = QJsonDocument::fromJson(r.body).object()["username"].toString();
@@ -289,47 +285,74 @@ struct GogdlSource
 QList<GogdlSource> gogdlSources()
 {
 	const QString heroicUrl = "https://github.com/Heroic-Games-Launcher/heroic-gogdl/releases/latest/download/";
+	const QString cGogdlUrl = "https://github.com/javiercplus/c-gogdl/releases/download/latest/";
 	QList<GogdlSource> out;
 #if defined(Q_OS_WIN)
 #if defined(Q_PROCESSOR_ARM_64) || defined(__aarch64__)
 	out << GogdlSource{"gogdl", dataPath("bin/gogdl.exe"), "gogdl_windows_arm64.exe", heroicUrl};
+	out << GogdlSource{"c-gogdl", dataPath("bin/c-gogdl.exe"), "c-gogdl-aarch64.exe", cGogdlUrl};
 #else
 	out << GogdlSource{"gogdl", dataPath("bin/gogdl.exe"), "gogdl_windows_x86_64.exe", heroicUrl};
+	out << GogdlSource{"c-gogdl", dataPath("bin/c-gogdl.exe"), "c-gogdl-x86_64.exe", cGogdlUrl};
 #endif
 #elif defined(Q_OS_MACOS)
 #if defined(Q_PROCESSOR_ARM_64) || defined(__aarch64__)
 	out << GogdlSource{"gogdl", dataPath("bin/gogdl"), "gogdl_macos_arm64", heroicUrl};
+	out << GogdlSource{"c-gogdl", dataPath("bin/c-gogdl"), "c-gogdl-aarch64", cGogdlUrl};
 #else
 	out << GogdlSource{"gogdl", dataPath("bin/gogdl"), "gogdl_macos_x86_64", heroicUrl};
+	out << GogdlSource{"c-gogdl", dataPath("bin/c-gogdl"), "c-gogdl-x86_64", cGogdlUrl};
 #endif
 #else
-	const QString cGogdlUrl = "https://github.com/javiercplus/c-gogdl/releases/download/latest/";
 #if defined(Q_PROCESSOR_ARM_64) || defined(__aarch64__)
-	out << GogdlSource{"c-gogdl", dataPath("bin/c-gogdl.AppImage"), "c-gogdl-aarch64.AppImage", cGogdlUrl};
 	out << GogdlSource{"gogdl", dataPath("bin/gogdl"), "gogdl_linux_arm64", heroicUrl};
+	out << GogdlSource{"c-gogdl", dataPath("bin/c-gogdl.AppImage"), "c-gogdl-aarch64.AppImage", cGogdlUrl};
 #else
-	out << GogdlSource{"c-gogdl", dataPath("bin/c-gogdl.AppImage"), "c-gogdl-x86_64.AppImage", cGogdlUrl};
 	out << GogdlSource{"gogdl", dataPath("bin/gogdl"), "gogdl_linux_x86_64", heroicUrl};
+	out << GogdlSource{"c-gogdl", dataPath("bin/c-gogdl.AppImage"), "c-gogdl-x86_64.AppImage", cGogdlUrl};
 #endif
 #endif
 	return out;
 }
 
+QString resolveCustomBinary(const QString &custom)
+{
+	if (custom.isEmpty()) return {};
+	QString path = custom;
+	if (path.startsWith('~')) path = QDir::homePath() + path.mid(1);
+	if (auto p = executableFile(path); !p.isEmpty()) return p;
+	if (auto p = QStandardPaths::findExecutable(path); !p.isEmpty()) return p;
+	return {};
+}
+
 QString findGogdl(const QString &custom)
 {
-	if (!custom.isEmpty())
+	if (auto p = resolveCustomBinary(custom); !p.isEmpty()) return p;
+
+	const QString localBin = QDir::homePath() + "/.local/bin/";
+	const QString binDir = dataPath("bin/");
+#ifdef Q_OS_WIN
+	const QString exeSuffix = ".exe";
+#else
+	const QString exeSuffix;
+#endif
+
+	for (const QString &name : {QString("gogdl"), QString("c-gogdl")})
 	{
-		QString path = custom;
-		if (path.startsWith('~')) path = QDir::homePath() + path.mid(1);
-		if (auto p = executableFile(path); !p.isEmpty()) return p;
-		if (auto p = QStandardPaths::findExecutable(path); !p.isEmpty()) return p;
-		// Invalid custom path: fall back to auto-detection
+		QStringList candidates{
+			binDir + name + exeSuffix,
+			localBin + name + exeSuffix,
+		};
+		if (name == "c-gogdl")
+		{
+			candidates << binDir + "c-gogdl.AppImage" << localBin + "c-gogdl.AppImage";
+		}
+		if (auto p = findProgram(name, candidates); !p.isEmpty()) return p;
 	}
 
 	for (const auto &source : gogdlSources())
 	{
-		if (auto p = findProgram(source.name, {source.target, QDir::homePath() + "/.local/bin/" + source.name}); !p.isEmpty())
-			return p;
+		if (auto p = executableFile(source.target); !p.isEmpty()) return p;
 	}
 	return {};
 }
@@ -573,6 +596,19 @@ QString detectPlatform(const QVariantMap &)
 	// c-gogdl currently downloads content-system v2 builds (windows/osx).
 	return "windows";
 #endif
+}
+
+QString prepareGogdl(const QVariantMap &g, QString *error)
+{
+	const QString gogdl = ensureGogdl(g["gogdl"].toString(), error);
+	if (gogdl.isEmpty()) return {};
+	Account a = loadAccount();
+	if (!writeGogdlAuth(a))
+	{
+		if (error) *error = QObject::tr("Your GOG session expired. Sign out and in again under Preferences > GOG.");
+		return {};
+	}
+	return gogdl;
 }
 
 QList<Response> batchGet(const QList<QNetworkRequest> &requests, int concurrency,
@@ -901,15 +937,8 @@ QMap<QString, QString> gogArtUrls(const QVariantMap &g)
 InstallJob gogInstall(const QVariantMap &g, QString *error)
 {
 	const QString id = g["gogid"].toString();
-	const QString gogdl = ensureGogdl(g["gogdl"].toString(), error);
+	const QString gogdl = prepareGogdl(g, error);
 	if (gogdl.isEmpty()) return {};
-
-	Account a = loadAccount();
-	if (!writeGogdlAuth(a))
-	{
-		*error = QObject::tr("Your GOG session expired. Sign out and in again under Preferences > GOG.");
-		return {};
-	}
 
 	const QString platform = detectPlatform(g);
 	const QString custom = g["gogdir"].toString();
@@ -1020,7 +1049,6 @@ Command gogLaunch(const QVariantMap &o, QProcessEnvironment env)
 			if (!env.contains("GAMEID")) env.insert("GAMEID", "umu-default");
 		}
 
-
 		// c-gogdl parses --wrapper with QProcess::splitCommand(), which strips
 		// double quotes but keeps single quotes as literal characters.
 		for (QString &part : wrapper)
@@ -1078,6 +1106,143 @@ bool gogUninstall(const QString &id, QString *error)
 	return true;
 }
 
+QString gogPlatform(const QVariantMap &g)
+{
+	const QString platform = installedInfo(g["gogid"].toString()).platform;
+	return platform.isEmpty() ? detectPlatform(g) : platform;
+}
+
+QList<DlcEntry> gogDlcs(const QVariantMap &g, QString *error)
+{
+	QList<DlcEntry> out;
+	const QString gogdl = prepareGogdl(g, error);
+	if (gogdl.isEmpty()) return out;
+
+	const QString id = g["gogid"].toString();
+	const QString info = gogdlInfo(gogdl, gogdlAuthFile(), id, gogPlatform(g));
+	Account a = loadAccount();
+	syncGogdlAuth(a);
+
+	const auto root = QJsonDocument::fromJson(info.trimmed().section('\n', -1).toUtf8()).object();
+	if (root.isEmpty())
+	{
+		if (error) *error = QObject::tr("gogdl could not read the game information.");
+		return out;
+	}
+
+	const QJsonObject record = loadInstalled()[id].toObject();
+	const QDir dir(installedInfo(id).path);
+	for (const auto &v : root["dlcs"].toArray())
+	{
+		const QJsonObject dlc = v.toObject();
+		const QString dlcId = dlc["id"].toVariant().toString();
+		if (dlcId.isEmpty()) continue;
+
+		const bool installed = record.contains("dlcs")
+			? record["dlcs"].toArray().contains(dlcId)
+			: QFile::exists(dir.filePath("goggame-" + dlcId + ".info"));
+		out << DlcEntry{dlcId, dlc["title"].toString(dlcId), installed};
+	}
+	return out;
+}
+
+QList<CliCall> gogApplyDlc(const QVariantMap &g, const QList<DlcEntry> &current,
+	const QSet<QString> &wanted, QString *error)
+{
+	const QString id = g["gogid"].toString();
+	const QString gogdl = prepareGogdl(g, error);
+	if (gogdl.isEmpty()) return {};
+
+	QStringList ids;
+	for (const auto &e : current)
+	{
+		if (wanted.contains(e.id)) ids << e.id;
+	}
+
+	const QString support = dataPath("gog-support") + "/" + id;
+	QDir().mkpath(support);
+	const QString platform = gogPlatform(g);
+	const QString path = installedInfo(id).path;
+
+	QStringList args{"--auth-config-path", gogdlAuthFile(), "update", id, "--platform", platform,
+		"--path", path, "--support", support};
+	if (ids.isEmpty())
+	{
+		args << "--skip-dlcs";
+	}
+	else
+	{
+		args << "--with-dlcs" << "--dlcs" << ids.join(',');
+	}
+
+	auto finish = [=](bool ok, const QByteArray &, const QByteArray &)
+	{
+		Account a = loadAccount();
+		syncGogdlAuth(a);
+		if (!ok) return QString();
+		auto all = loadInstalled();
+		auto record = all[id].toObject();
+		record["dlcs"] = QJsonArray::fromStringList(ids);
+		all[id] = record;
+		saveInstalled(all);
+		ensureGameExecutables(path, platform);
+		return QString();
+	};
+	return {CliCall{gogdl, args, gogdlEnv(), finish}};
+}
+
+CliCall gogSync(const QVariantMap &g, const SaveState &state, SyncMode mode, bool force, QString *error)
+{
+	const QString gogdl = prepareGogdl(g, error);
+	if (gogdl.isEmpty()) return {};
+
+	QStringList args{"--auth-config-path", gogdlAuthFile(), "save-sync", state.dir, g["gogid"].toString(),
+		"--os", gogPlatform(g), "--ts", state.timestamp, "--name", state.name};
+
+	if (mode == SyncMode::Download)
+	{
+		args << (force ? "--force-download" : "--skip-upload");
+	}
+	else if (mode == SyncMode::Upload)
+	{
+		args << (force ? "--force-upload" : "--skip-download");
+	}
+
+	const QString key = "gogid:" + g["gogid"].toString();
+	auto finish = [key](bool ok, const QByteArray &out, const QByteArray &log)
+	{
+		Account a = loadAccount();
+		syncGogdlAuth(a);
+		if (!ok) return QString();
+
+		// keeping the old timestamp on conflict stops the next run from treating it as resolved
+		if (log.toLower().contains("conflict"))
+		{
+			return QObject::tr("Conflict: both copies changed. Check your files, then use Download or Upload "
+				"with overwrite to pick one.");
+		}
+
+		// gogdl prints the new sync timestamp last
+		const QRegularExpression re("(\\d+(?:\\.\\d+)?)\\s*$");
+		const QString stamp = re.match(QString::fromUtf8(out)).captured(1);
+		if (stamp.isEmpty()) return QObject::tr("No sync timestamp was returned.");
+
+		auto all = readJson(dataPath("store_saves.json"));
+		auto saved = all[key].toObject();
+		saved["timestamp"] = stamp;
+		all[key] = saved;
+		writeJson(dataPath("store_saves.json"), all);
+		return QString();
+	};
+	return {gogdl, args, gogdlEnv(), finish};
+}
+
+StoreOps gogStore()
+{
+	return {"gogid", true, [](const QVariantMap &g) { return gogInstalledPath(g["gogid"].toString()); },
+		gogDlcs, gogApplyDlc, gogSync};
+}
+
 // MSVC does not allow preprocessors inside macro arguments
 #ifdef Q_OS_WIN
 #define GOG_FIELDS {}
@@ -1094,7 +1259,11 @@ REGISTER_PLUGIN(gog,
 	.idKey = "gogid",
 	.managed = true,
 	.importer = importGog,
-	.auth = {.signedIn = gogLoggedIn, .user = gogUser, .login = gogLogin, .logout = gogLogout},
+	.auth = {.signedIn = gogLoggedIn, .user = gogUser, .login = gogLogin, .logout = gogLogout,
+		.manage = [] { return storePanel(gogStore()); }},
+	.actions = {{MenuId::Edit, QT_TRANSLATE_NOOP("QObject", "DLC && cloud saves..."),
+		[](const PluginHost &host, const QVariantMap &g) { showStoreDialog(host.window, gogStore(), g["id"].toString()); },
+		[](const QVariantMap &g) { return !g["gogid"].toString().isEmpty(); }}},
 	.install = gogInstall,
 	.artUrls = gogArtUrls,
 	.installedPath = [](const QVariantMap &g) { return gogInstalledPath(g["gogid"].toString()); },
