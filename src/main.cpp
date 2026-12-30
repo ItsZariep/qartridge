@@ -6,6 +6,8 @@
 #include <QSettings>
 #include <QTranslator>
 
+void applyAppearance(); // settings.cpp
+
 int main(int argc, char **argv)
 {
 	QApplication app(argc, argv);
@@ -32,6 +34,7 @@ int main(int argc, char **argv)
 		QSettings::setDefaultFormat(QSettings::IniFormat);
 		QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, base + "/data");
 	}
+	applyAppearance();
 
 	QIcon icon;
 #if defined(Q_OS_LINUX) || defined(Q_OS_FREEBSD) || defined(Q_OS_OPENBSD) || defined(Q_OS_NETBSD)

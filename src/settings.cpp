@@ -1,6 +1,10 @@
 #include "mainwindow.h"
 
 #include <QImageReader>
+#include <QPalette>
+#include <QStandardPaths>
+#include <QStyle>
+#include <QStyleFactory>
 
 static QList<Field> commonFields()
 {
@@ -19,6 +23,114 @@ static QStringList themeIcons()
 		if (QIcon::hasThemeIcon(n)) out << n;
 	}
 	return out;
+}
+
+// display name -> file, for KDE (.colors) and qt6ct (.conf) color schemes
+static QMap<QString, QString> colorSchemes()
+{
+	QMap<QString, QString> out;
+	auto scan = [&out](QStandardPaths::StandardLocation where, const QString &sub, const QString &filter)
+	{
+		for (const QString &dir : QStandardPaths::locateAll(where, sub, QStandardPaths::LocateDirectory))
+		{
+			for (const QFileInfo &file : QDir(dir).entryInfoList({filter}, QDir::Files))
+			{
+				const bool kde = file.suffix() == "colors";
+				QString name = file.completeBaseName();
+				if (kde)
+				{
+					name = QSettings(file.filePath(), QSettings::IniFormat).value("Name", name).toString();
+				}
+				else
+				{
+					name += " (qt6ct)";
+				}
+
+				// user directories come first
+				if (!out.contains(name)) out[name] = file.filePath();
+			}
+		}
+	};
+	scan(QStandardPaths::GenericDataLocation, "color-schemes", "*.colors");
+	scan(QStandardPaths::GenericConfigLocation, "qt6ct/colors", "*.conf");
+	scan(QStandardPaths::GenericDataLocation, "qt6ct/colors", "*.conf");
+	return out;
+}
+
+static QPalette kdePalette(QSettings &f)
+{
+	auto color = [&f](const QString &group, const QString &key)
+	{
+		const QStringList rgb = f.value("Colors:" + group + "/" + key).toStringList();
+		return rgb.size() < 3 ? QColor() : QColor(rgb[0].toInt(), rgb[1].toInt(), rgb[2].toInt());
+	};
+
+	const QColor window = color("Window", "BackgroundNormal"), button = color("Button", "BackgroundNormal");
+	if (!window.isValid() || !button.isValid()) return {};
+
+	QPalette p(button, window);
+	auto set = [&](QPalette::ColorRole role, const QString &group, const QString &key)
+	{
+		if (const QColor c = color(group, key); c.isValid()) p.setColor(role, c);
+	};
+	set(QPalette::WindowText, "Window", "ForegroundNormal");
+	set(QPalette::Base, "View", "BackgroundNormal");
+	set(QPalette::AlternateBase, "View", "BackgroundAlternate");
+	set(QPalette::Text, "View", "ForegroundNormal");
+	set(QPalette::PlaceholderText, "View", "ForegroundInactive");
+	set(QPalette::Link, "View", "ForegroundLink");
+	set(QPalette::LinkVisited, "View", "ForegroundVisited");
+	set(QPalette::ButtonText, "Button", "ForegroundNormal");
+	set(QPalette::Highlight, "Selection", "BackgroundNormal");
+	set(QPalette::HighlightedText, "Selection", "ForegroundNormal");
+	set(QPalette::ToolTipBase, "Tooltip", "BackgroundNormal");
+	set(QPalette::ToolTipText, "Tooltip", "ForegroundNormal");
+
+	for (auto role : {QPalette::WindowText, QPalette::Text, QPalette::ButtonText})
+	{
+		const QColor a = p.color(QPalette::Active, role);
+		p.setColor(QPalette::Disabled, role, QColor((a.red() + window.red()) / 2,
+			(a.green() + window.green()) / 2, (a.blue() + window.blue()) / 2));
+	}
+	return p;
+}
+
+static QPalette qt6ctPalette(QSettings &f)
+{
+	QPalette p;
+	const QPair<QPalette::ColorGroup, const char *> groups[] = {{QPalette::Active, "ColorScheme/active_colors"},
+		{QPalette::Inactive, "ColorScheme/inactive_colors"}, {QPalette::Disabled, "ColorScheme/disabled_colors"}};
+	for (const auto &[group, key] : groups)
+	{
+		// one color per QPalette::ColorRole, in order
+		const QStringList colors = f.value(key).toStringList();
+		for (int i = 0; i < qMin<int>(colors.size(), QPalette::NColorRoles); ++i)
+		{
+			p.setColor(group, QPalette::ColorRole(i), QColor(colors[i].trimmed()));
+		}
+	}
+	return p;
+}
+
+void applyAppearance()
+{
+	static const QString systemStyle = QApplication::style()->name();
+
+	QString style = QSettings().value("appStyle").toString();
+	if (!QStyleFactory::keys().contains(style, Qt::CaseInsensitive)) style = systemStyle;
+	if (style.compare(QApplication::style()->name(), Qt::CaseInsensitive) != 0)
+	{
+		if (QStyle *s = QStyleFactory::create(style)) QApplication::setStyle(s);
+	}
+
+	QPalette palette;
+	const QString path = QSettings().value("colorScheme").toString();
+	if (QFile::exists(path))
+	{
+		QSettings file(path, QSettings::IniFormat);
+		palette = path.endsWith(".colors") ? kdePalette(file) : qt6ctPalette(file);
+	}
+	QApplication::setPalette(palette);
 }
 
 struct Form : QWidget
@@ -45,7 +157,24 @@ struct Form : QWidget
 			else
 			{
 				auto *w = new QLineEdit(s);
-				l->addRow(QObject::tr(f.label.toUtf8().constData()), w); get[f.key] = [w] { return w->text(); };
+				get[f.key] = [w] { return w->text(); };
+				const QString label = QObject::tr(f.label.toUtf8().constData());
+
+				if (f.key == "sgdb")
+				{
+					w->setEchoMode(QLineEdit::Password);
+
+					// visible only while the button is held down
+					auto *show = new QPushButton(QObject::tr("Show"));
+					show->setAutoDefault(false);
+					QObject::connect(show, &QPushButton::pressed, w, [w] { w->setEchoMode(QLineEdit::Normal); });
+					QObject::connect(show, &QPushButton::released, w, [w] { w->setEchoMode(QLineEdit::Password); });
+
+					auto *row = new QHBoxLayout;
+					row->addWidget(w); row->addWidget(show);
+					l->addRow(label, row);
+				}
+				else l->addRow(label, w);
 			}
 		}
 	}
@@ -245,10 +374,31 @@ void MainWindow::prefs(const QString &platform, const QString &plugin)
 	QVariantMap appearance = pm;
 	appearance["name"] = platform;
 
-	Form *general = global
-		? page(tr("General"), {{"sgdb", QT_TRANSLATE_NOOP("QObject", "SteamGridDB API key")}, {"panelicons", QT_TRANSLATE_NOOP("QObject", "Icon-only panel below (px)")}}, v)
-		: page(tr("Appearance"), {{"icon", QT_TRANSLATE_NOOP("QObject", "Icon (theme name or file)"), false, themeIcons},
+	const QString systemDefault = QObject::tr("System default");
+	const auto schemes = global ? colorSchemes() : QMap<QString, QString>();
+
+	Form *general = nullptr;
+	if (global)
+	{
+		// Available Qt styles and color schemes
+		const QStringList styles = QStringList{systemDefault} + QStyleFactory::keys();
+		const QStringList schemeNames = QStringList{systemDefault} + schemes.keys();
+		v["appStyle"] = QSettings().value("appStyle", systemDefault).toString();
+		v["colorScheme"] = schemes.key(QSettings().value("colorScheme").toString(), systemDefault);
+
+		QList<Field> generalFields{
+			{"sgdb", QT_TRANSLATE_NOOP("QObject", "SteamGridDB API key")},
+			{"panelicons", QT_TRANSLATE_NOOP("QObject", "Icon-only panel below (px)")},
+			{"appStyle", QT_TRANSLATE_NOOP("QObject", "Application Style"), false, [styles] { return styles; }},
+			{"colorScheme", QT_TRANSLATE_NOOP("QObject", "Color scheme"), false, [schemeNames] { return schemeNames; }}};
+
+		general = page(tr("General"), generalFields, v);
+	}
+	else
+	{
+		general = page(tr("Appearance"), {{"icon", QT_TRANSLATE_NOOP("QObject", "Icon (theme name or file)"), false, themeIcons},
 			{"name", QT_TRANSLATE_NOOP("QObject", "Platform name")}}, appearance);
+	}
 
 	page(tr("Launch defaults"), commonFields(), v);
 
@@ -296,11 +446,34 @@ void MainWindow::prefs(const QString &platform, const QString &plugin)
 			}
 		}
 	}
+
 	if (global)
 	{
+		const QString style = out.take("appStyle").toString();
+		const QString scheme = out.take("colorScheme").toString();
+		if (style == systemDefault)
+		{
+			QSettings().remove("appStyle");
+		}
+		else if (QStyleFactory::keys().contains(style, Qt::CaseInsensitive))
+		{
+			QSettings().setValue("appStyle", style);
+		}
+
+		if (scheme == systemDefault)
+		{
+			QSettings().remove("colorScheme");
+		}
+		else if (schemes.contains(scheme))
+		{
+			QSettings().setValue("colorScheme", schemes[scheme]);
+		}
+		applyAppearance();
+
 		db["global"] = out;
 		QSettings().setValue("panelIcons", out["panelicons"].toString());
 		if (sgdb) sgdb->setApiKey(out["sgdb"].toString());
+
 		for (int r = 0; r < toggles->count(); ++r)
 		{
 			auto *i = toggles->item(r);
