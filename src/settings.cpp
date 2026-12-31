@@ -142,7 +142,13 @@ struct Form : QWidget
 		for (const Field &f : fields)
 		{
 			const QString s = v[f.key].toString();
-			if (f.multi)
+			if (f.toggle)
+			{
+				auto *w = new QCheckBox(QObject::tr(f.label.toUtf8().constData()));
+				w->setChecked(v[f.key].toBool());
+				l->addRow(QString(), w); get[f.key] = [w] { return w->isChecked() ? QStringLiteral("true") : QStringLiteral("false"); };
+			}
+			else if (f.multi)
 			{
 				auto *w = new QPlainTextEdit(s);
 				l->addRow(QObject::tr(f.label.toUtf8().constData()), w); get[f.key] = [w] { return w->toPlainText(); };

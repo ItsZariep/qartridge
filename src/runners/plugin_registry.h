@@ -6,6 +6,7 @@ struct Field
 	QString key, label;
 	bool multi = false;
 	std::function<QStringList()> choices = {};
+	bool toggle = false;
 };
 
 struct Command
@@ -59,6 +60,7 @@ struct PluginInfo
 	bool required = false; // cannot be disabled
 	QString idKey = {}; // game key that marks an entry as this plugin
 	bool managed = false; // the store launches it, no override or working dir
+	std::function<void(const PluginHost &, const QVariantMap &)> onExit = {};
 
 	// Adds "Import entry >" entry
 	std::function<QList<QVariantMap>(const PluginHost &, QString *error)> importer = {};
