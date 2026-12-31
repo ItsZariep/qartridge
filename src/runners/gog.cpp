@@ -1,3 +1,4 @@
+#include "../logs.h"
 #include "runners/plugin_registry.h"
 #include <QtNetwork>
 
@@ -363,6 +364,7 @@ QString downloadGogdl(const GogdlSource &source, QString *error)
 	const QString url = source.baseUrl + source.asset;
 
 	QProgressDialog progress(QObject::tr("Downloading %1...").arg(source.name), QObject::tr("Cancel"), 0, 100, QApplication::activeWindow());
+	progress.setFixedSize(360, 120);
 	progress.setWindowTitle(QObject::tr("GOG"));
 	progress.setWindowModality(Qt::WindowModal);
 	progress.setMinimumDuration(0);
@@ -1222,9 +1224,18 @@ CliCall gogSync(const QVariantMap &g, const SaveState &state, SyncMode mode, boo
 				"with overwrite to pick one.");
 		}
 
-		// gogdl prints the new sync timestamp last
-		const QRegularExpression re("(\\d+(?:\\.\\d+)?)\\s*$");
-		const QString stamp = re.match(QString::fromUtf8(out)).captured(1);
+		// gogdl prints the new sync timestamp last (plain number or {"timestamp":...})
+		QString stamp;
+		const QJsonObject obj = QJsonDocument::fromJson(out.trimmed()).object();
+		if (obj.contains("timestamp"))
+		{
+			stamp = QString::number(qint64(obj["timestamp"].toDouble()));
+		}
+		else
+		{
+			const QRegularExpression re("(\\d+(?:\\.\\d+)?)\\s*$");
+			stamp = re.match(QString::fromUtf8(out)).captured(1);
+		}
 		if (stamp.isEmpty()) return QObject::tr("No sync timestamp was returned.");
 
 		auto all = readJson(dataPath("store_saves.json"));
@@ -1243,11 +1254,153 @@ StoreOps gogStore()
 		gogDlcs, gogApplyDlc, gogSync};
 }
 
+void gogNotify(const PluginHost &host, const QString &title, const QString &text)
+{
+	QWidget *parent = host.window ? host.window : QApplication::activeWindow();
+	QMessageBox::information(parent, title, text);
+}
+
+void runGogdlAction(const QVariantMap &game, const QString &command, const QStringList &args,
+	const PluginHost &host, const QString &title, const QString &okText)
+{
+	QString err;
+	const QString gogdl = ensureGogdl(game["gogdl"].toString(), &err);
+	if (gogdl.isEmpty())
+	{
+		gogNotify(host, title, err.isEmpty() ? QObject::tr("gogdl was not found.") : err);
+		return;
+	}
+
+	const QString name = game["name"].toString();
+	const QString logPath = Logs::create(name.isEmpty() ? title : QStringLiteral("%1 (%2)").arg(name, title));
+	const QStringList fullArgs = QStringList{"--auth-config-path", gogdlAuthFile(), command} + args;
+	Logs::write(logPath, QStringLiteral("[qartridge] Running: %1 %2").arg(gogdl, fullArgs.join(" ")));
+
+	QProgressDialog progress(name.isEmpty() ? title : QStringLiteral("%1: %2...").arg(title, name),
+		QObject::tr("Cancel"), 0, 0, host.window ? host.window : QApplication::activeWindow());
+	progress.setWindowModality(Qt::WindowModal);
+	progress.setFixedSize(360, 120);
+	progress.setMinimumDuration(0);
+	progress.show();
+
+	QProcess proc;
+	QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+	const QMap<QString, QString> extra = gogdlEnv();
+	for (auto i = extra.begin(); i != extra.end(); ++i) env.insert(i.key(), i.value());
+	proc.setProcessEnvironment(env);
+
+	QByteArray outBuf, errBuf;
+	bool canceled = false;
+	QEventLoop loop;
+	QObject::connect(&proc, &QProcess::readyReadStandardOutput, &loop, [&]
+	{
+		outBuf += proc.readAllStandardOutput();
+		int nl;
+		while ((nl = outBuf.indexOf('\n')) >= 0)
+		{
+			const QString line = QString::fromUtf8(outBuf.left(nl)).trimmed();
+			outBuf.remove(0, nl + 1);
+			if (line.isEmpty()) continue;
+			Logs::write(logPath, line);
+			if (line.startsWith("Progress:"))
+			{
+				const QStringList parts = line.mid(9).trimmed().split(' ', Qt::SkipEmptyParts);
+				bool ok = false;
+				const double pct = parts.isEmpty() ? 0.0 : parts.first().toDouble(&ok);
+				if (ok)
+				{
+					progress.setRange(0, 100);
+					progress.setValue(qBound(0, qRound(pct), 100));
+				}
+			}
+		}
+	});
+	QObject::connect(&proc, &QProcess::readyReadStandardError, &loop, [&]
+	{
+		const QByteArray chunk = proc.readAllStandardError();
+		errBuf += chunk;
+		for (const QByteArray &line : chunk.split('\n'))
+		{
+			if (!line.trimmed().isEmpty()) Logs::write(logPath, QString::fromUtf8(line));
+		}
+	});
+	QObject::connect(&proc, &QProcess::finished, &loop, [&](int code, QProcess::ExitStatus status)
+	{
+		Logs::write(logPath, QStringLiteral("[qartridge] Exited with code %1%2")
+			.arg(code).arg(status == QProcess::CrashExit ? " (crashed)" : ""));
+		loop.quit();
+	});
+	QObject::connect(&progress, &QProgressDialog::canceled, &loop, [&]
+	{
+		canceled = true;
+		Logs::write(logPath, "[qartridge] Canceled by user");
+		proc.kill();
+		loop.quit();
+	});
+
+	proc.start(gogdl, fullArgs);
+	loop.exec();
+	progress.disconnect();
+	progress.close();
+
+	if (canceled) return;
+	const bool ok = proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0;
+	const QString errText = QString::fromUtf8(errBuf).trimmed();
+	gogNotify(host, title, ok ? okText : (errText.isEmpty() ? QObject::tr("Operation failed. Check Logs for details.") : errText));
+}
+
+bool gogEntryInstalled(const QVariantMap &g)
+{
+	return !gogInstalledPath(g["gogid"].toString()).isEmpty();
+}
+
+void repairGogGame(const PluginHost &host, const QVariantMap &game)
+{
+	const QString id = game["gogid"].toString();
+	const Installed installed = installedInfo(id);
+	if (installed.path.isEmpty()) return;
+	runGogdlAction(game, "repair", {id, "--platform", installed.platform,
+		"--path", QFileInfo(installed.path).absolutePath()},
+		host, QObject::tr("Repair"), QObject::tr("Repair complete."));
+}
+
+void importLocalGog(const PluginHost &host, const QVariantMap &)
+{
+	const QString dir = QFileDialog::getExistingDirectory(host.window, QObject::tr("Select GOG game folder"));
+	if (dir.isEmpty()) return;
+	QString err;
+	const QString gogdl = ensureGogdl(QString(), &err);
+	if (gogdl.isEmpty())
+	{
+		gogNotify(host, QObject::tr("Import GOG game"), err);
+		return;
+	}
+	const ProcResult r = runProcess(gogdl,
+		{"--auth-config-path", gogdlAuthFile(), "import", "--path", dir}, 30000, gogdlEnv());
+	gogNotify(host, QObject::tr("Import GOG game"),
+		r.ok ? QString::fromUtf8(r.out) : QString::fromUtf8(r.err));
+}
+
+void syncGogOnExit(const PluginHost &host, const QVariantMap &game)
+{
+	if (!game["autocloudsave"].toBool()) return;
+	const QString id = game["gogid"].toString();
+	if (id.isEmpty()) return;
+	const QJsonObject saved = readJson(dataPath("store_saves.json"))["gogid:" + id].toObject();
+	const QString dir = saved["dir"].toString().trimmed();
+	if (dir.isEmpty() || !QDir(dir).exists()) return;
+	const QString name = saved["name"].toString().isEmpty() ? QStringLiteral("__default") : saved["name"].toString();
+	const QString ts = saved["timestamp"].toString("0");
+	runGogdlAction(game, "save-sync", {dir, id, "--os", gogPlatform(game), "--ts", ts, "--name", name},
+		host, QObject::tr("GOG cloud saves"),
+		QObject::tr("Cloud saves synced successfully.\n\nFolder: %1").arg(dir));
+}
+
 // MSVC does not allow preprocessors inside macro arguments
 #ifdef Q_OS_WIN
-#define GOG_FIELDS {}
+#define GOG_FIELDS {{"autocloudsave", QT_TRANSLATE_NOOP("QObject", "Auto-sync cloud saves on exit"), false, {}, true}}
 #else
-#define GOG_FIELDS {{"wine", QT_TRANSLATE_NOOP("QObject", "Wine / Proton"), false, wines}, {"prefix", QT_TRANSLATE_NOOP("QObject", "Prefix")}}
+#define GOG_FIELDS {{"wine", QT_TRANSLATE_NOOP("QObject", "Wine / Proton"), false, wines}, {"prefix", QT_TRANSLATE_NOOP("QObject", "Prefix")}, {"autocloudsave", QT_TRANSLATE_NOOP("QObject", "Auto-sync cloud saves on exit"), false, {}, true}}
 #endif
 
 REGISTER_PLUGIN(gog,
@@ -1258,12 +1411,17 @@ REGISTER_PLUGIN(gog,
 	.runner = false,
 	.idKey = "gogid",
 	.managed = true,
+	.onExit = syncGogOnExit,
 	.importer = importGog,
 	.auth = {.signedIn = gogLoggedIn, .user = gogUser, .login = gogLogin, .logout = gogLogout,
 		.manage = [] { return storePanel(gogStore()); }},
-	.actions = {{MenuId::Edit, QT_TRANSLATE_NOOP("QObject", "DLC && cloud saves..."),
-		[](const PluginHost &host, const QVariantMap &g) { showStoreDialog(host.window, gogStore(), g["id"].toString()); },
-		[](const QVariantMap &g) { return !g["gogid"].toString().isEmpty(); }}},
+	.actions = {
+		{MenuId::Edit, QT_TRANSLATE_NOOP("QObject", "DLC && cloud saves..."),
+			[](const PluginHost &host, const QVariantMap &g) { showStoreDialog(host.window, gogStore(), g["id"].toString()); },
+			[](const QVariantMap &g) { return !g["gogid"].toString().isEmpty(); }},
+		{MenuId::Tools, QT_TRANSLATE_NOOP("QObject", "Repair"), repairGogGame, gogEntryInstalled},
+		{MenuId::Import, QT_TRANSLATE_NOOP("QObject", "Import GOG game from folder..."), importLocalGog},
+	},
 	.install = gogInstall,
 	.artUrls = gogArtUrls,
 	.installedPath = [](const QVariantMap &g) { return gogInstalledPath(g["gogid"].toString()); },

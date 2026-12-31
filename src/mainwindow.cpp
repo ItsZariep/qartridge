@@ -652,7 +652,7 @@ void MainWindow::launch()
 		p->setProcessChannelMode(QProcess::MergedChannels);
 		p->setStandardOutputFile(log, QIODevice::Append);
 
-		auto done = [=] { p->deleteLater(); step(post, c.env, log, [] {}); };
+		auto done = [=] { p->deleteLater(); step(post, c.env, log, [=] { if (plugin && plugin->onExit) plugin->onExit({this}, g); }); };
 		QElapsedTimer timer; timer.start();
 		connect(p, &QProcess::started, this, [=] { record(0); });
 		connect(p, &QProcess::finished, this, [=](int code, QProcess::ExitStatus status)

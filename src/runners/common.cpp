@@ -204,6 +204,7 @@ static void runCalls(QWidget *parent, const QString &title, const QList<CliCall>
 	auto *view = new QPlainTextEdit;
 	view->setReadOnly(true);
 	view->setMaximumBlockCount(2000);
+	view->appendPlainText(QObject::tr("Working, please wait..."));
 	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel);
 	layout->addWidget(view);
 	layout->addWidget(buttons);
